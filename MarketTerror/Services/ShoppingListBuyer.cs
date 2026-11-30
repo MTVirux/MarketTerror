@@ -115,13 +115,13 @@ namespace MarketTerror.Services
     /// Raised once for every listing a run is done with, whether it was bought, failed or skipped,
     /// after the listing's outcome has been written.
     /// </summary>
-    public event Action<ListingEntry, ResolvedListing, BuyResult>? ListingFinished;
+    internal event Action<ListingEntry, ResolvedListing, BuyResult>? ListingFinished;
 
     /// <summary>
     /// Raised once when a run ends, after it has stopped, with an empty string when it worked through
     /// its queue and otherwise why it stopped early.
     /// </summary>
-    public event Action<string>? RunFinished;
+    internal event Action<string>? RunFinished;
 
     /// <summary>
     /// Gets a value indicating whether a run is going.
