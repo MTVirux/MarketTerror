@@ -14,7 +14,7 @@ IPC buying is off by default. In the settings window, under "Teleport / Integrat
 
 1. "Buy from the shopping list" (it sits under "Auto-search item on Market Board", which has to be on
    for it to be changed).
-2. "Let other plugins buy", right under it.
+2. "Let other plugins buy", in the same group, below "Refresh listings after buying".
 
 `IsEnabled` returns true only when both are on. Every request is rejected while either is off.
 
@@ -34,8 +34,8 @@ All names are exact. Funcs are called with `InvokeFunc`, events are received wit
 | `MarketTerror.IsRunning` | func | `() -> bool` | Whether an IPC request is queued or running. |
 | `MarketTerror.GetStatus` | func | `() -> string` | JSON status, see below. |
 | `MarketTerror.GetResult` | func | `(int requestId) -> string` | JSON report of a request, `""` when the id is unknown. |
-| `MarketTerror.ListingBought` | event | `(int requestId, uint itemId, bool hq, int quantity, string world, long totalPaid)` | A listing was bought. |
-| `MarketTerror.ListingFailed` | event | `(int requestId, uint itemId, string world, string reason)` | A listing could not be bought, was skipped for the spend cap, or was never tried because the request stopped. |
+| `MarketTerror.ListingBought` | event | `(int requestId, uint itemId, bool hq, int quantity, string world, long totalPaid)` | The server confirmed a purchase. `hq` and `quantity` are what was bought. |
+| `MarketTerror.ListingFailed` | event | `(int requestId, uint itemId, string world, string reason)` | A listing could not be bought, was skipped for the spend cap, was never tried because the request stopped, or was confirmed without the server ever answering (see `Unconfirmed` below). |
 | `MarketTerror.RequestFinished` | event | `(int requestId, string state)` | A request finished: `Completed`, `Cancelled` or `Failed`. |
 
 Every listing a request carries gets exactly one `ListingBought` or `ListingFailed`.
@@ -54,8 +54,7 @@ caller: an unexpected problem comes back as a rejection starting with `internal 
 ### BuyListing
 
 Buys one listing: the item on `world`, HQ (`true`) or NQ (`false`), with exactly `quantity` in the
-stack, at or under `maxUnitPrice` per unit. The request can never spend more than
-`maxUnitPrice * quantity`.
+stack, at or under `maxUnitPrice` per unit, so at most `maxUnitPrice * quantity` in all.
 
 ### BuyListings
 
@@ -85,7 +84,10 @@ listings found are bought (state `Buying`).
 - Universalis returns the cheapest 100 listings per item and world, data centre or region, so at most
   100 listings per item are considered.
 - Items with nothing to buy end up in the report's `skipped` list with a reason, e.g.
-  `nothing listed at or under 120 gil in Europe`. They do not raise `ListingFailed`.
+  `nothing listed at or under 120 gil in Europe`. They do not raise `ListingFailed`. An item
+  Universalis did not answer for is reported the same way.
+- Settings, reach and the logged in character are checked again once the scan is done, since it can
+  take minutes.
 
 Nothing a request does is added to the user's buy list.
 
@@ -101,13 +103,19 @@ It is looked up as a world first, then a data centre, then a region. Regions: `J
 - Every price in the IPC includes the gil sales tax: it is what the character actually pays per unit.
 - `maxUnitPrice` applies to every listing: the listing picked on the board is at or under it, and
   the confirm dialog is declined when it asks for more than `maxUnitPrice * quantity`. The game can
-  open a different row than the one picked; such a row is only bought when its total fits that
-  limit, and the report then shows the stack and price that were really bought.
+  open a different row than the one picked. Once the game has noted which listing the click opened,
+  any other one is declined. Before that is known, a different row is only bought when its total fits
+  the limit, and the report then shows the stack, quality and price that were really bought.
+- A listing only counts as bought once the server confirms the purchase. A purchase that was
+  confirmed but never answered within 15 seconds is reported as `Unconfirmed`: it may or may not
+  have gone through, and its cost counts against `maxTotalSpend`.
 - `maxTotalSpend` is checked before each listing against the most that listing can cost. A listing
   that could take the request over the cap is skipped (`ListingFailed` with
   `skipped so the run stays under its spend cap of N gil`) and the run moves on, so the request stays
-  under its cap.
+  under its cap (the confirm dialog check allows 1 gil for rounding).
 - `Cancel` stops after the listing in flight. A purchase that has already been confirmed finishes.
+- When a different character logs in while a request runs, the request stops and fails. Travelling
+  to another data centre, which logs the same character out and back in, does not count.
 
 | Value | Allowed |
 |---|---|
@@ -147,12 +155,13 @@ changed while it was queued.
 | `Queued` | Waiting for its turn. |
 | `Scanning` | BuyItems only: pricing the items. |
 | `Buying` | The buy run is going. |
-| `Completed` | Ran to the end. Check `bought`, `failed` and `skipped` - it does not mean everything was bought. |
-| `Cancelled` | Cancelled through `Cancel`, by the user in the UI, or the price scan was cancelled. |
-| `Failed` | Could not run or stopped early; `error` says why. |
+| `Completed` | Ran to the end. Check `bought`, `failed`, `unconfirmed` and `skipped` - it does not mean everything was bought. |
+| `Cancelled` | Cancelled through `Cancel`, by the user in the UI, the price scan was stopped before it finished, or Market Terror was unloaded. |
+| `Failed` | Could not run or stopped early (settings switched off, logged out, another character logged in, scope out of reach); `error` says why. |
 
 `RequestFinished` is raised for every request that got an id, including queued ones that were
-cancelled. `GetResult` keeps the last 100 finished requests.
+cancelled and requests still waiting or running when Market Terror is unloaded. `GetResult` keeps
+the last 100 finished requests.
 
 `GetStatus`:
 
@@ -169,7 +178,7 @@ cancelled. `GetResult` keeps the last 100 finished requests.
   "requestId": 7, "kind": "Items", "state": "Buying", "error": "",
   "scope": "Europe", "maxUnitPrice": 120, "maxTotalSpend": 1000000, "spent": 23456,
   "done": 3, "total": 10, "currentItem": "Iron Ingot",
-  "bought": 2, "failed": 1,
+  "bought": 2, "failed": 1, "unconfirmed": 0,
   "listings": [
     { "itemId": 5057, "itemName": "Iron Ingot", "world": "Cerberus", "hq": false,
       "quantity": 99, "maxUnitPrice": 118.75, "state": "Bought", "unitPrice": 118.75,
@@ -181,8 +190,9 @@ cancelled. `GetResult` keeps the last 100 finished requests.
 
 - `kind`: `Listing`, `Listings` or `Items`. `scope` is `""` for the listing kinds.
 - `done`, `total` and `currentItem` show the buy run's progress while the request is buying.
-- Listing `state`: `Pending`, `Bought` or `Failed`. Once bought, `quantity` is what was actually
-  bought. Listings the run never got to are marked failed with
+- Listing `state`: `Pending`, `Bought`, `Failed` or `Unconfirmed`. Once bought, `quantity` and `hq`
+  are what was actually bought. An `Unconfirmed` listing carries the price and total it would have
+  cost, which are counted in `spent`. Listings the run never got to are marked failed with
   `the run stopped before this listing was tried`.
 
 ## Examples
