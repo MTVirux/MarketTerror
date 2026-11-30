@@ -26,8 +26,9 @@ namespace MarketTerror.Helpers
   /// rather than trusted: the prompt has to name the expected item and ask for no more gil than the
   /// request allows, otherwise it is declined. The visible listing order is the game's sort order and
   /// need not match the listing array, so the row clicked can be a different listing than the one
-  /// picked. That check stops one that costs too much; one within the limit is bought, and the result
-  /// reports the listing the server says was bought rather than the one that was picked.
+  /// picked: once the game has noted which listing the click opened, any other one is declined too.
+  /// A purchase only counts as bought once the server says so, and the result reports the listing the
+  /// game asked the server for rather than the one that was picked.
   /// </remarks>
   public sealed class MarketBoardPurchase : IDisposable
   {
@@ -67,6 +68,9 @@ namespace MarketTerror.Helpers
     private long deadlineTick;
     private long startTick;
     private long lastOfferingsTick;
+    private long confirmedTick;
+    private long serverPurchaseTick;
+    private long serverPurchaseItemId;
     private ulong purchasedListingBefore;
     private ulong targetListingId;
     private double targetUnitPrice;
@@ -89,6 +93,7 @@ namespace MarketTerror.Helpers
 
       this.framework.Update += this.OnFrameworkUpdate;
       this.marketBoard.OfferingsReceived += this.OnOfferingsReceived;
+      this.marketBoard.ItemPurchased += this.OnItemPurchased;
     }
 
     private enum State
@@ -156,10 +161,17 @@ namespace MarketTerror.Helpers
     /// </remarks>
     public void Cancel()
     {
-      if (this.IsRunning && this.state != State.WaitingResult)
+      if (!this.IsRunning || this.state == State.WaitingResult)
       {
-        this.Finish(BuyResult.Failed("the run was cancelled part way through this purchase"));
+        return;
       }
+
+      if (this.state == State.WaitingConfirm)
+      {
+        this.DeclinePrompt();
+      }
+
+      this.Finish(BuyResult.Failed("the run was cancelled part way through this purchase"));
     }
 
     /// <summary>
@@ -176,6 +188,7 @@ namespace MarketTerror.Helpers
     {
       this.framework.Update -= this.OnFrameworkUpdate;
       this.marketBoard.OfferingsReceived -= this.OnOfferingsReceived;
+      this.marketBoard.ItemPurchased -= this.OnItemPurchased;
       GC.SuppressFinalize(this);
     }
 
@@ -283,19 +296,23 @@ namespace MarketTerror.Helpers
             return;
           }
 
-          if (this.state == State.WaitingListings)
+          if (this.state == State.WaitingResult)
           {
-            this.LogListingsTimeout();
+            this.Finish(this.ResultOfPurchase(answered: false));
+            return;
           }
 
-          this.Finish(BuyResult.Failed(this.state switch
+          if (this.state == State.WaitingConfirm)
           {
-            State.WaitingListings => Interlocked.Read(ref this.lastOfferingsTick) < this.startTick - EarlyArrivalMs
-              ? "the board never sent its listings for this item, so there was nothing to buy off"
-              : "the board's listings were still coming in when the buy gave up waiting for them",
-            State.WaitingConfirm => "the board never asked to confirm the purchase after the listing was clicked",
-            _ => "the purchase was confirmed but the server never said it went through",
-          }));
+            this.DeclinePrompt();
+            this.Finish(BuyResult.Failed("the board never asked to confirm the purchase after the listing was clicked"));
+            return;
+          }
+
+          this.LogListingsTimeout();
+          this.Finish(BuyResult.Failed(Interlocked.Read(ref this.lastOfferingsTick) < this.startTick - EarlyArrivalMs
+            ? "the board never sent its listings for this item, so there was nothing to buy off"
+            : "the board's listings were still coming in when the buy gave up waiting for them"));
 
           return;
         }
@@ -347,6 +364,20 @@ namespace MarketTerror.Helpers
       if (offerings != null && offerings.ItemListings.Count > 0)
       {
         Interlocked.Exchange(ref this.lastOfferingsTick, Environment.TickCount64);
+      }
+    }
+
+    /// <summary>
+    /// Notes the item every time the server says a purchase went through.
+    /// </summary>
+    /// <param name="purchase">What the server says was bought.</param>
+    /// <remarks>Raised off the framework thread.</remarks>
+    private void OnItemPurchased(IMarketBoardPurchase purchase)
+    {
+      if (purchase != null)
+      {
+        Interlocked.Exchange(ref this.serverPurchaseItemId, purchase.CatalogId);
+        Interlocked.Exchange(ref this.serverPurchaseTick, Environment.TickCount64);
       }
     }
 
@@ -499,6 +530,14 @@ namespace MarketTerror.Helpers
         return;
       }
 
+      if (this.OpenedOtherListing())
+      {
+        this.log.Warning($"Declined a Market Board confirmation for \"{buy.ItemName}\": the click opened another listing than {this.targetListingId}, prompt \"{prompt}\"");
+        addon->AtkUnitBase.FireCallbackInt(NoButton);
+        this.Finish(BuyResult.Failed("the board opened a different listing than the one picked"));
+        return;
+      }
+
       var asked = LargestNumber(prompt);
 
       // The game asks its own questions before the price, such as having already learned the action an
@@ -526,6 +565,7 @@ namespace MarketTerror.Helpers
       this.log.Debug($"Confirming a Market Board purchase of \"{buy.ItemName}\" for {asked:F0} gil");
       addon->AtkUnitBase.FireCallbackInt(YesButton);
 
+      this.confirmedTick = Environment.TickCount64;
       this.state = State.WaitingResult;
       this.deadlineTick = Environment.TickCount64 + ResultTimeoutMs;
     }
@@ -556,32 +596,100 @@ namespace MarketTerror.Helpers
       addon->AtkUnitBase.FireCallbackInt(YesButton);
     }
 
-    private unsafe void TryReadResult()
+    /// <summary>
+    /// Says no to the confirmation the click raised, when it is up, so the next purchase cannot answer it.
+    /// </summary>
+    private unsafe void DeclinePrompt()
+    {
+      nint addonPtr = this.gameGui.GetAddonByName(ConfirmAddonName);
+      if (addonPtr == nint.Zero)
+      {
+        return;
+      }
+
+      var addon = (AddonSelectYesno*)addonPtr;
+      if (!addon->AtkUnitBase.IsReady || addon->PromptText == null)
+      {
+        return;
+      }
+
+      if (NamesItem(SeString.Parse(addon->PromptText->NodeText.AsSpan()), this.request!))
+      {
+        addon->AtkUnitBase.FireCallbackInt(NoButton);
+      }
+    }
+
+    /// <summary>
+    /// Checks whether the game has noted that the click opened a listing other than the one picked.
+    /// </summary>
+    /// <returns>True when it opened another listing, false when it opened the picked one or has not said yet.</returns>
+    private unsafe bool OpenedOtherListing()
     {
       var proxy = InfoProxyItemSearch.Instance();
       if (proxy == null)
       {
-        return;
+        return false;
       }
 
-      var purchased = proxy->LastPurchasedMarketboardItem;
-      if (purchased.ListingId == 0 || purchased.ListingId == this.purchasedListingBefore)
+      var opened = proxy->LastPurchasedMarketboardItem.ListingId;
+
+      return opened != 0 && opened != this.purchasedListingBefore && opened != this.targetListingId;
+    }
+
+    private void TryReadResult()
+    {
+      // The game notes the listing it asks for before the server answers, so only the server saying
+      // the item was bought counts.
+      if (Interlocked.Read(ref this.serverPurchaseTick) < this.confirmedTick
+        || Interlocked.Read(ref this.serverPurchaseItemId) % HqItemIdOffset != this.request!.ItemId)
       {
         return;
       }
 
-      var quantity = purchased.Quantity;
-      var unitPrice = this.includesSalesTax() && quantity > 0
-        ? purchased.UnitPrice + ((double)purchased.TotalTax / quantity)
-        : purchased.UnitPrice;
+      this.Finish(this.ResultOfPurchase(answered: true));
+    }
 
-      if (purchased.ListingId != this.targetListingId)
+    /// <summary>
+    /// Builds the result of a confirmed purchase from the listing the game asked the server for.
+    /// </summary>
+    /// <param name="answered">True when the server said it went through, false when it never answered.</param>
+    /// <returns>The result.</returns>
+    private unsafe BuyResult ResultOfPurchase(bool answered)
+    {
+      var buy = this.request!;
+      var listingId = this.targetListingId;
+      var unitPrice = this.targetUnitPrice;
+      var quantity = buy.Quantity;
+      var hq = buy.Hq;
+
+      var proxy = InfoProxyItemSearch.Instance();
+      if (proxy != null)
       {
-        this.log.Warning($"Bought a different listing of \"{this.request!.ItemName}\" than the one picked: picked {this.targetListingId} at {this.targetUnitPrice:F0} per unit, bought {purchased.ListingId} x{quantity} at {unitPrice:F0} per unit");
+        var asked = proxy->LastPurchasedMarketboardItem;
+
+        // An id that never changed from before the click says nothing about this purchase.
+        if (asked.ListingId == this.targetListingId || (asked.ListingId != 0 && asked.ListingId != this.purchasedListingBefore))
+        {
+          listingId = asked.ListingId;
+          quantity = asked.Quantity;
+          hq = asked.IsHqItem;
+          unitPrice = this.includesSalesTax() && quantity > 0
+            ? asked.UnitPrice + ((double)asked.TotalTax / quantity)
+            : asked.UnitPrice;
+        }
       }
 
-      this.boughtListings.Add(purchased.ListingId);
-      this.Finish(BuyResult.Bought(unitPrice, quantity));
+      if (listingId != this.targetListingId)
+      {
+        this.log.Warning($"Confirmed a different listing of \"{buy.ItemName}\" than the one picked: picked {this.targetListingId} at {this.targetUnitPrice:F0} per unit, confirmed {listingId} x{quantity} at {unitPrice:F0} per unit");
+      }
+
+      // An unanswered purchase may still have taken the listing, so it is not tried again off this window either.
+      this.boughtListings.Add(listingId);
+
+      return answered
+        ? BuyResult.Bought(unitPrice, quantity, hq)
+        : BuyResult.Unanswered(unitPrice, quantity, hq, "the purchase was confirmed but the server never said whether it went through");
     }
 
     private unsafe string DescribeCheapest(InfoProxyItemSearch* proxy, bool withTax)

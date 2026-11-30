@@ -624,7 +624,7 @@ namespace MarketTerror.Services
       var id = this.boardItemId;
 
       this.boughtOnBoard = false;
-      this.refresh.Start(name, id, this.StartNext);
+      this.refresh.Start(name, id, this.Continue);
       return true;
     }
 
@@ -635,8 +635,27 @@ namespace MarketTerror.Services
     /// <returns>True when the run has a cap and the most the listing may cost would break it.</returns>
     private bool BreaksSpendCap(BuyJob job)
     {
-      // The extra gil is the rounding the check on the confirmation prompt allows for.
-      return this.SpendCap > 0 && this.Spent + Math.Ceiling(job.Price * job.Quantity) + 1 > this.SpendCap;
+      return this.SpendCap > 0 && this.Spent + Math.Ceiling(job.Price * job.Quantity) > this.SpendCap;
+    }
+
+    /// <summary>
+    /// Moves on to the next listing, ending the run when that throws rather than leaving it stuck.
+    /// </summary>
+    [SuppressMessage("Design", "CA1031:Do not catch general exception types", Justification = "A run that throws while moving on must still end")]
+    private void Continue()
+    {
+      try
+      {
+        this.StartNext();
+      }
+      catch (Exception ex)
+      {
+        this.plugin.Log.Error(ex, "The buy run stopped on an unexpected error.");
+        this.queue.Clear();
+        this.boughtOnBoard = false;
+        this.stopReason = $"stopped on an unexpected error: {ex.Message}";
+        this.StartNext();
+      }
     }
 
     /// <summary>
@@ -696,12 +715,12 @@ namespace MarketTerror.Services
       if (result.Stale)
       {
         this.listingsWentStale = true;
-        this.StartNext();
+        this.Continue();
         return;
       }
 
       this.Settle(job, result);
-      this.StartNext();
+      this.Continue();
     }
 
     /// <summary>
@@ -718,9 +737,14 @@ namespace MarketTerror.Services
 
       this.boughtOnBoard |= result.Success;
 
-      if (result.Success)
+      // A purchase the server never answered may still have cost the gil, so it counts against the cap.
+      if (result.Success || result.Unconfirmed)
       {
         this.Spent += result.Total;
+      }
+
+      if (result.Success)
+      {
         this.boughtStacks[job.Listing] = result.Quantity;
       }
 

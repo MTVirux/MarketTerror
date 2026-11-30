@@ -9,11 +9,13 @@ namespace MarketTerror.Models.ShoppingList
   /// </summary>
   public sealed class BuyResult
   {
-    private BuyResult(bool success, double unitPrice, long quantity, string reason, bool stale = false)
+    private BuyResult(bool success, bool unconfirmed, double unitPrice, long quantity, bool hq, string reason, bool stale = false)
     {
       this.Success = success;
+      this.Unconfirmed = unconfirmed;
       this.UnitPrice = unitPrice;
       this.Quantity = quantity;
+      this.Hq = hq;
       this.Reason = reason;
       this.Stale = stale;
     }
@@ -21,13 +23,22 @@ namespace MarketTerror.Models.ShoppingList
     /// <summary>Gets a value indicating whether the item was bought.</summary>
     public bool Success { get; }
 
-    /// <summary>Gets the per-unit price that was paid, or 0 when nothing was bought.</summary>
+    /// <summary>
+    /// Gets a value indicating whether the purchase was confirmed but the server never said whether it
+    /// went through, so the gil may or may not have been spent.
+    /// </summary>
+    public bool Unconfirmed { get; }
+
+    /// <summary>Gets the per-unit price that was paid, or might have been, or 0 when nothing was bought.</summary>
     public double UnitPrice { get; }
 
-    /// <summary>Gets the size of the stack that was bought, or 0 when nothing was bought.</summary>
+    /// <summary>Gets the size of the stack that was bought, or might have been, or 0 when nothing was bought.</summary>
     public long Quantity { get; }
 
-    /// <summary>Gets the gil the whole stack cost, or 0 when nothing was bought.</summary>
+    /// <summary>Gets a value indicating whether the stack bought is high quality.</summary>
+    public bool Hq { get; }
+
+    /// <summary>Gets the gil the whole stack cost, or might have, or 0 when nothing was bought.</summary>
     public double Total => this.UnitPrice * this.Quantity;
 
     /// <summary>Gets the reason nothing was bought, or an empty string on success.</summary>
@@ -44,21 +55,32 @@ namespace MarketTerror.Models.ShoppingList
     /// </summary>
     /// <param name="unitPrice">The per-unit price that was paid.</param>
     /// <param name="quantity">The size of the stack that was bought.</param>
+    /// <param name="hq">Whether the stack is high quality.</param>
     /// <returns>The result.</returns>
-    public static BuyResult Bought(double unitPrice, long quantity) => new BuyResult(true, unitPrice, quantity, string.Empty);
+    public static BuyResult Bought(double unitPrice, long quantity, bool hq) => new BuyResult(true, false, unitPrice, quantity, hq, string.Empty);
+
+    /// <summary>
+    /// Builds the result of a purchase that was confirmed but never answered by the server.
+    /// </summary>
+    /// <param name="unitPrice">The per-unit price it would have cost.</param>
+    /// <param name="quantity">The size of the stack it was for.</param>
+    /// <param name="hq">Whether the stack is high quality.</param>
+    /// <param name="reason">What happened, phrased to be printed in chat.</param>
+    /// <returns>The result.</returns>
+    public static BuyResult Unanswered(double unitPrice, long quantity, bool hq, string reason) => new BuyResult(false, true, unitPrice, quantity, hq, reason);
 
     /// <summary>
     /// Builds the result of a purchase that did not happen.
     /// </summary>
     /// <param name="reason">Why nothing was bought, phrased to be printed in chat.</param>
     /// <returns>The result.</returns>
-    public static BuyResult Failed(string reason) => new BuyResult(false, 0, 0, reason);
+    public static BuyResult Failed(string reason) => new BuyResult(false, false, 0, 0, false, reason);
 
     /// <summary>
     /// Builds the result of a purchase that never started because the listings on the board were the
     /// ones from before the last purchase.
     /// </summary>
     /// <returns>The result.</returns>
-    public static BuyResult StaleListings() => new BuyResult(false, 0, 0, "the board's listings were out of date", true);
+    public static BuyResult StaleListings() => new BuyResult(false, false, 0, 0, false, "the board's listings were out of date", true);
   }
 }
