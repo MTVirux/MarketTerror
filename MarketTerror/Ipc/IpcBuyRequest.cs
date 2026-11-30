@@ -85,6 +85,12 @@ namespace MarketTerror.Ipc
     /// <summary>Gets or sets a value indicating whether the request has been asked to stop.</summary>
     public bool CancelRequested { get; set; }
 
+    /// <summary>Gets or sets why the request has to stop and fail, or an empty string.</summary>
+    public string StopError { get; set; } = string.Empty;
+
+    /// <summary>Gets or sets the content id of the character the request started on, or 0 before it starts.</summary>
+    public ulong ContentId { get; set; }
+
     /// <summary>Gets or sets a value indicating whether an items request has been priced and is waiting to buy.</summary>
     public bool Priced { get; set; }
 
@@ -162,12 +168,14 @@ namespace MarketTerror.Ipc
         return null;
       }
 
-      if (result.Success)
+      if (result.Success || result.Unconfirmed)
       {
-        report.State = IpcListingState.Bought;
+        report.State = result.Success ? IpcListingState.Bought : IpcListingState.Unconfirmed;
         report.Quantity = result.Quantity;
+        report.Hq = result.Hq;
         report.UnitPrice = result.UnitPrice;
         report.TotalPaid = (long)Math.Round(result.Total, MidpointRounding.AwayFromZero);
+        report.Reason = result.Reason;
         this.Spent += result.Total;
       }
       else
@@ -255,6 +263,7 @@ namespace MarketTerror.Ipc
         CurrentItem = buying ? buyer.CurrentItemName : string.Empty,
         Bought = this.listings.Count(l => l.State == IpcListingState.Bought),
         Failed = this.listings.Count(l => l.State == IpcListingState.Failed),
+        Unconfirmed = this.listings.Count(l => l.State == IpcListingState.Unconfirmed),
         Listings = this.listings.ToArray(),
         Skipped = this.skipped.ToArray(),
       };

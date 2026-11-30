@@ -18,8 +18,8 @@ namespace MarketTerror.Ipc
     /// <summary>Gets the world the listing is on.</summary>
     public string World { get; init; } = string.Empty;
 
-    /// <summary>Gets a value indicating whether the listing is high quality.</summary>
-    public bool Hq { get; init; }
+    /// <summary>Gets or sets a value indicating whether the listing is high quality, which is what was actually bought once it is bought.</summary>
+    public bool Hq { get; set; }
 
     /// <summary>Gets or sets the stack size, which is what was actually bought once the listing is bought.</summary>
     public long Quantity { get; set; }

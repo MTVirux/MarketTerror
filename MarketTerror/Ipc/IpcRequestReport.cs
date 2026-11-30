@@ -50,6 +50,9 @@ namespace MarketTerror.Ipc
     /// <summary>Gets how many listings were not bought.</summary>
     public int Failed { get; init; }
 
+    /// <summary>Gets how many listings were confirmed without the server saying whether they went through.</summary>
+    public int Unconfirmed { get; init; }
+
     /// <summary>Gets every listing of the request.</summary>
     public IpcListingReport[] Listings { get; init; } = Array.Empty<IpcListingReport>();
 

@@ -131,9 +131,11 @@ namespace MarketTerror.Ipc
       }
 
       this.funcs.Clear();
+
+      // The queue ends every request it still holds as it goes, which subscribers still have to hear about.
+      this.queue.Dispose();
       this.queue.ListingFinished -= this.OnListingFinished;
       this.queue.RequestFinished -= this.OnRequestFinished;
-      this.queue.Dispose();
       this.isDisposed = true;
     }
 

@@ -17,5 +17,8 @@ namespace MarketTerror.Ipc
 
     /// <summary>Not bought; its reason says why.</summary>
     Failed,
+
+    /// <summary>Confirmed, but the server never said whether it went through; counted as spent.</summary>
+    Unconfirmed,
   }
 }

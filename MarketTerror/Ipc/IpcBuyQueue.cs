@@ -35,6 +35,8 @@ namespace MarketTerror.Ipc
 
     private const string CancelledThroughIpc = "cancelled through the IPC";
 
+    private const string Unloaded = "Market Terror was unloaded";
+
     private const string StoppedBeforeTried = "the run stopped before this listing was tried";
 
     private readonly MarketTerrorPlugin plugin;
@@ -184,24 +186,12 @@ namespace MarketTerror.Ipc
       }
 
       running.CancelRequested = true;
-
-      if (running.State == IpcRequestState.Scanning && running.Priced)
-      {
-        this.Finish(running, IpcRequestState.Cancelled, CancelledThroughIpc);
-      }
-      else if (running.State == IpcRequestState.Scanning)
-      {
-        this.Scan.Cancel();
-      }
-      else if (running.State == IpcRequestState.Buying)
-      {
-        this.Buyer.Cancel();
-      }
-
+      this.Halt(running);
       return true;
     }
 
     /// <inheritdoc/>
+    /// <remarks>Every request still waiting or running ends as cancelled, so whoever is waiting on it hears so.</remarks>
     public void Dispose()
     {
       if (this.isDisposed)
@@ -209,11 +199,22 @@ namespace MarketTerror.Ipc
         return;
       }
 
+      this.isDisposed = true;
       this.plugin.Framework.Update -= this.OnFrameworkUpdate;
       this.Buyer.ListingFinished -= this.OnListingFinished;
       this.Buyer.RunFinished -= this.OnRunFinished;
+
+      foreach (var request in this.queued.ToArray())
+      {
+        this.Finish(request, IpcRequestState.Cancelled, Unloaded);
+      }
+
       this.queued.Clear();
-      this.isDisposed = true;
+
+      if (this.current != null)
+      {
+        this.Finish(this.current, IpcRequestState.Cancelled, Unloaded);
+      }
     }
 
     [SuppressMessage("Design", "CA1031:Do not catch general exception types", Justification = "Must never throw into the framework update loop")]
@@ -221,13 +222,20 @@ namespace MarketTerror.Ipc
     {
       try
       {
-        if (this.current == null)
+        var running = this.current;
+
+        if (running == null)
         {
           this.StartNext();
         }
-        else if (this.current is { State: IpcRequestState.Scanning, Priced: true } && this.IsIdle())
+        else if (running.StopError.Length == 0 && this.CharacterChanged(running))
         {
-          this.StartBuying(this.current);
+          running.StopError = "the logged in character changed while the request was running";
+          this.Halt(running);
+        }
+        else if (running is { State: IpcRequestState.Scanning, Priced: true } && this.IsIdle())
+        {
+          this.StartBuying(running);
         }
       }
       catch (Exception ex) when (ex is not OutOfMemoryException and not StackOverflowException)
@@ -247,6 +255,72 @@ namespace MarketTerror.Ipc
     }
 
     /// <summary>
+    /// Checks whether a different character is logged in than the one a request started on.
+    /// </summary>
+    /// <param name="request">The running request.</param>
+    /// <returns>True when another character is logged in.</returns>
+    /// <remarks>Travelling to another data centre logs the same character out and back in, which does not count.</remarks>
+    private bool CharacterChanged(IpcBuyRequest request)
+    {
+      var state = this.plugin.PlayerState;
+
+      return this.plugin.ClientState.IsLoggedIn && state.IsLoaded && state.ContentId != 0 && state.ContentId != request.ContentId;
+    }
+
+    /// <summary>
+    /// Says why a request cannot go on buying for the character that is logged in now.
+    /// </summary>
+    /// <param name="request">The request.</param>
+    /// <returns>The reason, or an empty string when it can go on.</returns>
+    private string WhyBlocked(IpcBuyRequest request)
+    {
+      var blocked = this.WhyUnavailable();
+
+      if (blocked.Length == 0 && request.Kind == IpcRequestKind.Items)
+      {
+        blocked = this.reach.CanReach(request.Entries[0].Scope);
+      }
+
+      return blocked;
+    }
+
+    /// <summary>
+    /// Stops a running request as soon as it can, after which it ends through <see cref="FinishStopped"/>.
+    /// </summary>
+    /// <param name="request">The running request.</param>
+    private void Halt(IpcBuyRequest request)
+    {
+      if (request.State == IpcRequestState.Scanning && request.Priced)
+      {
+        this.FinishStopped(request);
+      }
+      else if (request.State == IpcRequestState.Scanning)
+      {
+        this.Scan.Cancel();
+      }
+      else if (request.State == IpcRequestState.Buying)
+      {
+        this.Buyer.Cancel();
+      }
+    }
+
+    /// <summary>
+    /// Ends a request that was stopped on purpose: failed when it had to stop, cancelled when it was asked to.
+    /// </summary>
+    /// <param name="request">The request.</param>
+    private void FinishStopped(IpcBuyRequest request)
+    {
+      if (request.StopError.Length > 0)
+      {
+        this.Finish(request, IpcRequestState.Failed, request.StopError);
+      }
+      else
+      {
+        this.Finish(request, IpcRequestState.Cancelled, CancelledThroughIpc);
+      }
+    }
+
+    /// <summary>
     /// Starts the request at the front of the queue, once nothing else is buying or pricing.
     /// </summary>
     private void StartNext()
@@ -261,12 +335,7 @@ namespace MarketTerror.Ipc
       this.current = request;
 
       // The character may have changed, or the settings been switched off, while the request waited.
-      var blocked = this.WhyUnavailable();
-
-      if (blocked.Length == 0 && request.Kind == IpcRequestKind.Items)
-      {
-        blocked = this.reach.CanReach(request.Entries[0].Scope);
-      }
+      var blocked = this.WhyBlocked(request);
 
       if (blocked.Length > 0)
       {
@@ -274,6 +343,7 @@ namespace MarketTerror.Ipc
         return;
       }
 
+      request.ContentId = this.plugin.PlayerState.ContentId;
       this.plugin.ChatGui.Print(request.Announcement());
 
       if (request.Kind == IpcRequestKind.Items)
@@ -313,13 +383,13 @@ namespace MarketTerror.Ipc
         return;
       }
 
-      if (request.CancelRequested)
+      if (request.CancelRequested || request.StopError.Length > 0)
       {
-        this.Finish(request, IpcRequestState.Cancelled, CancelledThroughIpc);
+        this.FinishStopped(request);
       }
       else if (!priced)
       {
-        this.Finish(request, IpcRequestState.Cancelled, "the price scan was cancelled");
+        this.Finish(request, IpcRequestState.Cancelled, "the price scan was stopped before it finished");
       }
       else
       {
@@ -337,6 +407,15 @@ namespace MarketTerror.Ipc
     /// </remarks>
     private void StartBuying(IpcBuyRequest request)
     {
+      // The scan can take minutes, long enough for the settings or the character to change.
+      var blocked = request.Kind == IpcRequestKind.Items ? this.WhyBlocked(request) : string.Empty;
+
+      if (blocked.Length > 0)
+      {
+        this.Finish(request, IpcRequestState.Failed, blocked);
+        return;
+      }
+
       var entries = request.Kind == IpcRequestKind.Items
         ? this.PricedEntries(request)
         : this.ReachableEntries(request);
@@ -344,7 +423,7 @@ namespace MarketTerror.Ipc
       // A listener told about a listing that could not be reached may have cancelled the request.
       if (request.CancelRequested)
       {
-        this.Finish(request, IpcRequestState.Cancelled, CancelledThroughIpc);
+        this.FinishStopped(request);
         return;
       }
 
@@ -471,9 +550,9 @@ namespace MarketTerror.Ipc
 
       try
       {
-        if (request.CancelRequested)
+        if (request.CancelRequested || request.StopError.Length > 0)
         {
-          this.Finish(request, IpcRequestState.Cancelled, CancelledThroughIpc);
+          this.FinishStopped(request);
         }
         else if (reason.Length == 0)
         {
