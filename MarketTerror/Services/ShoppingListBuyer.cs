@@ -6,6 +6,7 @@ namespace MarketTerror.Services
 {
   using System;
   using System.Collections.Generic;
+  using System.Diagnostics.CodeAnalysis;
   using System.Globalization;
   using System.Linq;
   using MarketTerror.Helpers;
@@ -43,6 +44,12 @@ namespace MarketTerror.Services
     /// </summary>
     private readonly Dictionary<ListingEntry, int> planned = new Dictionary<ListingEntry, int>();
 
+    /// <summary>
+    /// The stack the server says the run bought off each listing, which is not the listing's own when the
+    /// row clicked turned out to be a different listing.
+    /// </summary>
+    private readonly Dictionary<ResolvedListing, long> boughtStacks = new Dictionary<ResolvedListing, long>();
+
     private string boardWorld = string.Empty;
 
     /// <summary>
@@ -63,6 +70,22 @@ namespace MarketTerror.Services
 
     private bool listingsWentStale;
 
+    /// <summary>
+    /// Whether the run's prices have the gil sales tax folded in, which is what the board is checked against.
+    /// </summary>
+    private bool withSalesTax;
+
+    /// <summary>
+    /// Why the run stopped early, or an empty string while it is still working through its queue.
+    /// </summary>
+    private string stopReason = string.Empty;
+
+    /// <summary>
+    /// Whether a finished listing is being handed to <see cref="ListingFinished"/>, so a cancel from in
+    /// there leaves settling the run to whoever is handing it over, which moves on to the next listing anyway.
+    /// </summary>
+    private bool reporting;
+
     private bool isDisposed;
 
     /// <summary>
@@ -78,7 +101,7 @@ namespace MarketTerror.Services
         this.plugin.GameGui,
         this.plugin.MarketBoard,
         this.plugin.Log,
-        () => !this.plugin.Config.NoGilSalesTax);
+        () => this.withSalesTax);
 
       this.refresh = new MarketBoardRefresh(
         this.plugin.Framework,
@@ -87,6 +110,18 @@ namespace MarketTerror.Services
         this.plugin.Log,
         this.plugin.AutoSearch);
     }
+
+    /// <summary>
+    /// Raised once for every listing a run is done with, whether it was bought, failed or skipped,
+    /// after the listing's outcome has been written.
+    /// </summary>
+    public event Action<ListingEntry, ResolvedListing, BuyResult>? ListingFinished;
+
+    /// <summary>
+    /// Raised once when a run ends, after it has stopped, with an empty string when it worked through
+    /// its queue and otherwise why it stopped early.
+    /// </summary>
+    public event Action<string>? RunFinished;
 
     /// <summary>
     /// Gets a value indicating whether a run is going.
@@ -107,6 +142,16 @@ namespace MarketTerror.Services
     /// Gets the number of listings the run started with.
     /// </summary>
     public int Total { get; private set; }
+
+    /// <summary>
+    /// Gets the gil the run has spent so far.
+    /// </summary>
+    public double Spent { get; private set; }
+
+    /// <summary>
+    /// Gets the most gil the run may spend, or 0 when it has no cap.
+    /// </summary>
+    public double SpendCap { get; private set; }
 
     /// <summary>
     /// Gets the entry being bought right now, or null when no run is going.
@@ -224,25 +269,29 @@ namespace MarketTerror.Services
       listing.FailReason = string.Empty;
       listing.Paid = null;
 
-      this.Start(new[] { new BuyJob(entry, listing) });
+      this.Start(new[] { new BuyJob(entry, listing) }, spendCap: 0, forceSalesTax: false);
     }
 
     /// <summary>
     /// Buys every listing of every entry it is handed, cheapest travel first.
     /// </summary>
     /// <param name="entries">The entries to buy, which can be one entry, one node's worth, or the whole list.</param>
-    public void BuyAll(IEnumerable<ListingEntry> entries)
+    /// <param name="spendCap">The most gil the run may spend, or 0 for no cap.</param>
+    /// <param name="forceSalesTax">True to price the run with the gil sales tax folded in, whatever the settings say.</param>
+    /// <returns>True when a run was started.</returns>
+    /// <remarks>The run's events can be raised before this returns, when listings fail or are skipped straight away.</remarks>
+    public bool BuyAll(IEnumerable<ListingEntry> entries, double spendCap = 0, bool forceSalesTax = false)
     {
       ArgumentNullException.ThrowIfNull(entries);
 
       if (this.IsRunning)
       {
-        return;
+        return false;
       }
 
       if (!this.plugin.ClientState.IsLoggedIn)
       {
-        return;
+        return false;
       }
 
       var jobs = new List<BuyJob>();
@@ -272,10 +321,11 @@ namespace MarketTerror.Services
 
       if (jobs.Count == 0)
       {
-        return;
+        return false;
       }
 
-      this.Start(jobs);
+      this.Start(jobs, spendCap, forceSalesTax);
+      return true;
     }
 
     /// <summary>
@@ -283,13 +333,19 @@ namespace MarketTerror.Services
     /// </summary>
     public void Cancel()
     {
+      if (this.IsRunning)
+      {
+        this.stopReason = "cancelled";
+      }
+
       this.queue.Clear();
       this.plugin.AutoSearch.Disarm();
       this.refresh.Cancel();
       this.purchase.Cancel();
 
-      // Neither of those fires a continuation when nothing is in flight, so settle the run here.
-      if (this.IsRunning)
+      // Neither of those fires a continuation when nothing is in flight, so settle the run here. A
+      // purchase that was already confirmed keeps going, and settles the run when it reports.
+      if (this.IsRunning && !this.purchase.IsRunning && !this.reporting)
       {
         this.StartNext();
       }
@@ -306,6 +362,7 @@ namespace MarketTerror.Services
       this.queue.Clear();
       this.outstanding.Clear();
       this.planned.Clear();
+      this.boughtStacks.Clear();
       this.purchase.Dispose();
       this.refresh.Dispose();
       this.isDisposed = true;
@@ -368,10 +425,13 @@ namespace MarketTerror.Services
     /// Queues up a run's listings and sets it going.
     /// </summary>
     /// <param name="jobs">The listings to buy.</param>
-    private void Start(IEnumerable<BuyJob> jobs)
+    /// <param name="spendCap">The most gil the run may spend, or 0 for no cap.</param>
+    /// <param name="forceSalesTax">True to price the run with the gil sales tax folded in, whatever the settings say.</param>
+    private void Start(IEnumerable<BuyJob> jobs, double spendCap, bool forceSalesTax)
     {
       this.outstanding.Clear();
       this.planned.Clear();
+      this.boughtStacks.Clear();
 
       foreach (var job in this.Order(jobs))
       {
@@ -385,6 +445,10 @@ namespace MarketTerror.Services
       this.IsRunning = true;
       this.Done = 0;
       this.Total = this.queue.Count;
+      this.Spent = 0;
+      this.SpendCap = spendCap;
+      this.withSalesTax = forceSalesTax || !this.plugin.Config.NoGilSalesTax;
+      this.stopReason = string.Empty;
       this.ForgetBoardItem();
 
       this.StartNext();
@@ -447,6 +511,13 @@ namespace MarketTerror.Services
 
     private void StartNext()
     {
+      // A listing that could take the run over its spend cap is skipped without travelling for it. The
+      // skips are settled in a loop, since going through Report would recurse once for every one of them.
+      while (this.queue.Count > 0 && this.BreaksSpendCap(this.queue.Peek()))
+      {
+        this.Settle(this.queue.Peek(), BuyResult.Failed($"skipped so the run stays under its spend cap of {Gil(this.SpendCap)} gil"));
+      }
+
       if (this.TryRefreshBoardItem())
       {
         return;
@@ -456,11 +527,16 @@ namespace MarketTerror.Services
       if (this.queue.Count > 0 && !this.plugin.ClientState.IsLoggedIn)
       {
         this.queue.Clear();
+        this.stopReason = "no character is logged in";
         this.plugin.ChatGui.Print("Stopped buying: no character is logged in.");
       }
 
       if (this.queue.Count == 0)
       {
+        // A continuation that fires late can land here again after the run has already ended.
+        var wasRunning = this.IsRunning;
+        var reason = this.stopReason;
+
         this.purchase.CloseBoard();
         this.IsRunning = false;
         this.CurrentItemName = string.Empty;
@@ -469,6 +545,13 @@ namespace MarketTerror.Services
         this.ForgetBoardItem();
         this.outstanding.Clear();
         this.planned.Clear();
+        this.boughtStacks.Clear();
+
+        if (wasRunning)
+        {
+          this.RunFinished?.Invoke(reason);
+        }
+
         return;
       }
 
@@ -546,6 +629,17 @@ namespace MarketTerror.Services
     }
 
     /// <summary>
+    /// Checks whether buying a listing could take the run over its spend cap.
+    /// </summary>
+    /// <param name="job">The listing about to be bought.</param>
+    /// <returns>True when the run has a cap and the most the listing may cost would break it.</returns>
+    private bool BreaksSpendCap(BuyJob job)
+    {
+      // The extra gil is the rounding the check on the confirmation prompt allows for.
+      return this.SpendCap > 0 && this.Spent + Math.Ceiling(job.Price * job.Quantity) + 1 > this.SpendCap;
+    }
+
+    /// <summary>
     /// Forgets which item the board is showing, so nothing is refreshed once it has been closed.
     /// </summary>
     private void ForgetBoardItem()
@@ -606,11 +700,29 @@ namespace MarketTerror.Services
         return;
       }
 
+      this.Settle(job, result);
+      this.StartNext();
+    }
+
+    /// <summary>
+    /// Writes down how a listing ended, takes it off the queue and says so, without moving on to the next one.
+    /// </summary>
+    /// <param name="job">The listing that is done with.</param>
+    /// <param name="result">How it ended.</param>
+    [SuppressMessage("Design", "CA1031:Do not catch general exception types", Justification = "A listener that throws must not leave the run stuck part way through")]
+    private void Settle(BuyJob job, BuyResult result)
+    {
       var outcome = result.Success
         ? (result.UnitPrice < job.Price ? BuyOutcome.BoughtCheaper : BuyOutcome.Bought)
         : BuyOutcome.Failed;
 
       this.boughtOnBoard |= result.Success;
+
+      if (result.Success)
+      {
+        this.Spent += result.Total;
+        this.boughtStacks[job.Listing] = result.Quantity;
+      }
 
       job.Listing.Outcome = outcome;
       job.Listing.FailReason = result.Success ? string.Empty : result.Reason;
@@ -631,7 +743,20 @@ namespace MarketTerror.Services
       }
 
       this.Done++;
-      this.StartNext();
+      this.reporting = true;
+
+      try
+      {
+        this.ListingFinished?.Invoke(job.Entry, job.Listing, result);
+      }
+      catch (Exception ex)
+      {
+        this.plugin.Log.Error(ex, "A listener threw while being told a listing was finished with.");
+      }
+      finally
+      {
+        this.reporting = false;
+      }
     }
 
     /// <summary>
@@ -650,7 +775,8 @@ namespace MarketTerror.Services
 
         if (bought.Length == 1)
         {
-          this.plugin.ChatGui.Print($"Bought {name} x{only.Quantity} for {Gil(only.Paid!.Value * only.Quantity)} gil");
+          var stack = this.BoughtStack(only);
+          this.plugin.ChatGui.Print($"Bought {name} x{stack} for {Gil(only.Paid!.Value * stack)} gil");
         }
         else
         {
@@ -667,14 +793,24 @@ namespace MarketTerror.Services
         return;
       }
 
-      var units = bought.Sum(m => m.Quantity);
-      var spent = bought.Sum(m => m.Paid!.Value * m.Quantity);
+      var units = bought.Sum(m => this.BoughtStack(m));
+      var spent = bought.Sum(m => m.Paid!.Value * this.BoughtStack(m));
       var listings = bought.Length == tried.Length
         ? $"{bought.Length} listings"
         : $"{bought.Length} of {tried.Length} listings";
 
       this.plugin.ChatGui.Print($"Bought {name} x{units} for {Gil(spent)} gil over {listings}");
       this.PrintReasons(tried);
+    }
+
+    /// <summary>
+    /// Gets the stack bought off a listing.
+    /// </summary>
+    /// <param name="listing">A listing that was bought.</param>
+    /// <returns>What the server said this run bought, or the listing's own stack for one bought before it.</returns>
+    private long BoughtStack(ResolvedListing listing)
+    {
+      return this.boughtStacks.GetValueOrDefault(listing, listing.Quantity);
     }
 
     /// <summary>

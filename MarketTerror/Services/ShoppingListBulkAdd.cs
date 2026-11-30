@@ -7,6 +7,7 @@ namespace MarketTerror.Services
   using System;
   using System.Collections.Generic;
   using System.Diagnostics;
+  using System.Diagnostics.CodeAnalysis;
   using System.Linq;
   using System.Net.Http;
   using System.Text.Json;
@@ -118,15 +119,21 @@ namespace MarketTerror.Services
     }
 
     /// <summary>
-    /// Starts pricing entries already on the buy list again, unless a job is already running.
+    /// Starts pricing entries again, unless a job is already running.
     /// </summary>
     /// <param name="entries">The entries to price again.</param>
     /// <param name="label">What to call the job while it runs, or null for the whole list.</param>
-    public void StartRefresh(IEnumerable<ListingEntry> entries, string? label = null)
+    /// <param name="includeSalesTax">Whether the prices have the gil sales tax folded in, or null to go by the settings.</param>
+    /// <param name="finished">
+    /// Called once on the framework thread when the job ends, with true when everything was priced and
+    /// false when it was cancelled or failed. Never called when no job was started.
+    /// </param>
+    /// <returns>True when a job was started.</returns>
+    public bool StartRefresh(IEnumerable<ListingEntry> entries, string? label = null, bool? includeSalesTax = null, Action<bool>? finished = null)
     {
       ArgumentNullException.ThrowIfNull(entries);
 
-      this.StartJob(label ?? "the shopping list", entries.ToArray());
+      return this.StartJob(label ?? "the shopping list", entries.ToArray(), includeSalesTax, finished);
     }
 
     /// <summary>
@@ -184,11 +191,11 @@ namespace MarketTerror.Services
       return null;
     }
 
-    private void StartJob(string label, ListingEntry[] entries)
+    private bool StartJob(string label, ListingEntry[] entries, bool? includeSalesTax = null, Action<bool>? finished = null)
     {
       if (this.IsRunning || entries.Length == 0)
       {
-        return;
+        return false;
       }
 
       var catalogue = this.plugin.WorldCatalogue;
@@ -206,7 +213,7 @@ namespace MarketTerror.Services
 
       if (groups.Length == 0)
       {
-        return;
+        return false;
       }
 
       this.cancellation?.Dispose();
@@ -223,14 +230,18 @@ namespace MarketTerror.Services
       this.Total = groups.Sum(g => g.Items.Length);
       this.lastRevealUtc = DateTime.UtcNow;
 
-      this.job = Task.Run(() => this.Run(groups, token), token);
+      // Not handed the token: a job cancelled before it got going still has to run far enough to say it ended.
+      this.job = Task.Run(() => this.Run(groups, includeSalesTax, finished, token));
+      return true;
     }
 
-    private async Task Run((string[] Targets, uint[] Items, ListingEntry[] Entries)[] groups, CancellationToken token)
+    [SuppressMessage("Design", "CA1031:Do not catch general exception types", Justification = "Whoever started the job has to hear that it ended, however it ended")]
+    private async Task Run((string[] Targets, uint[] Items, ListingEntry[] Entries)[] groups, bool? includeSalesTax, Action<bool>? finished, CancellationToken token)
     {
       var firstRequest = true;
       var queries = 0;
       var priced = 0;
+      var allPriced = false;
       var elapsed = Stopwatch.StartNew();
 
       try
@@ -257,7 +268,7 @@ namespace MarketTerror.Services
               firstRequest = false;
               queries++;
 
-              onSale.AddRange(await this.FetchListings(itemId, target, quality, token).ConfigureAwait(false));
+              onSale.AddRange(await this.FetchListings(itemId, target, quality, includeSalesTax, token).ConfigureAwait(false));
             }
 
             token.ThrowIfCancellationRequested();
@@ -276,6 +287,7 @@ namespace MarketTerror.Services
         }
 
         elapsed.Stop();
+        allPriced = true;
 
         // A cancelled job keeps the previous stats, since it only priced part of what it was given.
         var stats = new QueryStats
@@ -292,6 +304,15 @@ namespace MarketTerror.Services
       {
         this.plugin.Log.Debug($"Cancelled pricing {this.CategoryName}.");
       }
+      catch (Exception ex)
+      {
+        this.plugin.Log.Error(ex, $"Pricing {this.CategoryName} stopped on an unexpected error.");
+      }
+
+      if (finished != null)
+      {
+        await this.plugin.Framework.RunOnFrameworkThread(() => finished(allPriced)).ConfigureAwait(false);
+      }
     }
 
     private void RecordStats(QueryStats stats)
@@ -306,6 +327,7 @@ namespace MarketTerror.Services
     /// <param name="itemId">The row id of the item to fetch.</param>
     /// <param name="target">The world, data centre or region to fetch from.</param>
     /// <param name="hq">True for high quality listings only, false for normal quality only, null for both.</param>
+    /// <param name="includeSalesTax">Whether the prices have the gil sales tax folded in, or null to go by the settings.</param>
     /// <param name="token">Cancels the fetch.</param>
     /// <returns>The listings, or none when the request could not be made.</returns>
     /// <remarks>
@@ -313,7 +335,7 @@ namespace MarketTerror.Services
     /// resolved against nothing goes unlisted, which is the honest answer: the plugin no longer knows
     /// what is on sale, and a price it can no longer stand behind is worse than none.
     /// </remarks>
-    private async Task<IReadOnlyList<ResolvedListing>> FetchListings(uint itemId, string target, bool? hq, CancellationToken token)
+    private async Task<IReadOnlyList<ResolvedListing>> FetchListings(uint itemId, string target, bool? hq, bool? includeSalesTax, CancellationToken token)
     {
       try
       {
@@ -321,7 +343,7 @@ namespace MarketTerror.Services
           .GetMarketData(itemId, target, ListingsPerRequest, 0, token, hq)
           .ConfigureAwait(false);
 
-        var withTax = !this.plugin.Config.NoGilSalesTax;
+        var withTax = includeSalesTax ?? !this.plugin.Config.NoGilSalesTax;
 
         return data.Listings
           .Select(listing => ResolvedListing.FromListing(listing, withTax, data.WorldName ?? target))
