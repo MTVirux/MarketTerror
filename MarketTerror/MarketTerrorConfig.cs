@@ -209,6 +209,11 @@ namespace MarketTerror
     public bool RefreshListingsAfterBuy { get; set; } = true;
 
     /// <summary>
+    /// Gets or sets a value indicating whether other plugins may make the plugin buy off the Market Board through its IPC. Needs <see cref="ShoppingListBuyEnabled"/> as well.
+    /// </summary>
+    public bool IpcBuyEnabled { get; set; }
+
+    /// <summary>
     /// Gets or sets a value indicating whether buying skips items this character has already unlocked.
     /// </summary>
     public bool SkipUnlockedWhenBuying { get; set; } = true;

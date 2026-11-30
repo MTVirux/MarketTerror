@@ -29,6 +29,7 @@ namespace MarketTerror
   using MarketTerror.GUI.ShoppingList;
   using MarketTerror.GUI.Theme;
   using MarketTerror.Helpers;
+  using MarketTerror.Ipc;
   using MarketTerror.Models;
   using MarketTerror.Models.ItemLists;
   using MarketTerror.Models.ShoppingList;
@@ -88,6 +89,8 @@ namespace MarketTerror
     private readonly ThemeEditorWindow themeEditorWindow;
 
     private readonly IntegrationsWindow integrationsWindow;
+
+    private readonly IpcProvider ipcProvider;
 
     /// <summary>
     /// Gets the window system.
@@ -205,6 +208,7 @@ namespace MarketTerror
       this.boardManager = new BoardManager(this, this.defaultFontHandle, this.titleFontHandle, this.windowSystem);
       this.marketBoardConfigWindow = new MarketTerrorConfigWindow(this);
       this.ShoppingListBuyer = new ShoppingListBuyer(this);
+      this.ipcProvider = new IpcProvider(this);
       this.shoppingListWindow = new ShoppingListWindow(this);
       this.themeEditorWindow = new ThemeEditorWindow(this);
       this.integrationsWindow = new IntegrationsWindow(this.boardManager.MainWindow.Context);
@@ -517,6 +521,9 @@ namespace MarketTerror
 
         // Dispose the auto-search service
         this.AutoSearch.Dispose();
+
+        // Stop taking buy requests from other plugins before the services they run on go
+        this.ipcProvider.Dispose();
 
         // Stop any category still being added to the shopping list
         this.ShoppingListBulkAdd.Dispose();

@@ -114,6 +114,8 @@ namespace MarketTerror.GUI
 
       this.Checkbox("Refresh listings after buying", "Once an item has been bought, open its listings and sales history again so both are uploaded without the listing that has just gone.", this.Plugin.Config.RefreshListingsAfterBuy, (v) => this.Plugin.Config.RefreshListingsAfterBuy = v);
 
+      this.Checkbox("Let other plugins buy", "Let other plugins make Market Terror buy off the Market Board through its IPC. Every request carries its own price and spend limits.", this.Plugin.Config.IpcBuyEnabled, (v) => this.Plugin.Config.IpcBuyEnabled = v);
+
       if (!this.Plugin.Config.ShoppingListBuyEnabled)
       {
         ImGui.EndDisabled();
