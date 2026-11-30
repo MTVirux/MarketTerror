@@ -24,8 +24,10 @@ namespace MarketTerror.Helpers
   /// <remarks>
   /// The confirmation dialog the game raises is answered automatically, so the dialog is checked
   /// rather than trusted: the prompt has to name the expected item and ask for no more gil than the
-  /// request allows, otherwise it is declined. That check is also what catches a mispicked row, since
-  /// the visible listing order is the game's sort order and need not match the listing array.
+  /// request allows, otherwise it is declined. The visible listing order is the game's sort order and
+  /// need not match the listing array, so the row clicked can be a different listing than the one
+  /// picked. That check stops one that costs too much; one within the limit is bought, and the result
+  /// reports the listing the server says was bought rather than the one that was picked.
   /// </remarks>
   public sealed class MarketBoardPurchase : IDisposable
   {
@@ -148,9 +150,13 @@ namespace MarketTerror.Helpers
     /// <summary>
     /// Abandons a purchase that has not been confirmed yet.
     /// </summary>
+    /// <remarks>
+    /// A purchase already confirmed is left running, since the server may still complete it: it
+    /// finishes by itself once the result comes in or the wait for it times out.
+    /// </remarks>
     public void Cancel()
     {
-      if (this.IsRunning)
+      if (this.IsRunning && this.state != State.WaitingResult)
       {
         this.Finish(BuyResult.Failed("the run was cancelled part way through this purchase"));
       }
@@ -559,13 +565,23 @@ namespace MarketTerror.Helpers
       }
 
       var purchased = proxy->LastPurchasedMarketboardItem;
-      if (purchased.ListingId == this.purchasedListingBefore || purchased.ListingId != this.targetListingId)
+      if (purchased.ListingId == 0 || purchased.ListingId == this.purchasedListingBefore)
       {
         return;
       }
 
-      this.boughtListings.Add(this.targetListingId);
-      this.Finish(BuyResult.Bought(this.targetUnitPrice));
+      var quantity = purchased.Quantity;
+      var unitPrice = this.includesSalesTax() && quantity > 0
+        ? purchased.UnitPrice + ((double)purchased.TotalTax / quantity)
+        : purchased.UnitPrice;
+
+      if (purchased.ListingId != this.targetListingId)
+      {
+        this.log.Warning($"Bought a different listing of \"{this.request!.ItemName}\" than the one picked: picked {this.targetListingId} at {this.targetUnitPrice:F0} per unit, bought {purchased.ListingId} x{quantity} at {unitPrice:F0} per unit");
+      }
+
+      this.boughtListings.Add(purchased.ListingId);
+      this.Finish(BuyResult.Bought(unitPrice, quantity));
     }
 
     private unsafe string DescribeCheapest(InfoProxyItemSearch* proxy, bool withTax)
