@@ -41,6 +41,10 @@
   </ItemGroup>
 
   <ItemGroup>
+    <InternalsVisibleTo Include="MarketTerror.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
     <PackageReference Include="Polly.Core" Version="8.6.5" />
     <PackageReference Include="StyleCop.Analyzers" Version="1.2.0-beta.556">
       <PrivateAssets>all</PrivateAssets>

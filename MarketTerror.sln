@@ -5,6 +5,8 @@ VisualStudioVersion = 17.0.32002.185
 MinimumVisualStudioVersion = 10.0.40219.1
 Project("{9A19103F-16F7-4668-BE54-9A1E7A4F7556}") = "MarketTerror", "MarketTerror\MarketTerror.csproj", "{F28274C3-D3DC-46BE-B770-C888C57BF261}"
 EndProject
+Project("{9A19103F-16F7-4668-BE54-9A1E7A4F7556}") = "MarketTerror.Tests", "MarketTerror.Tests\MarketTerror.Tests.csproj", "{B6E3C1A2-5D4F-4E8A-9C7B-2F1D3A4E5B60}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|x64 = Debug|x64
@@ -15,6 +17,10 @@ Global
 		{F28274C3-D3DC-46BE-B770-C888C57BF261}.Debug|x64.Build.0 = Debug|x64
 		{F28274C3-D3DC-46BE-B770-C888C57BF261}.Release|x64.ActiveCfg = Release|x64
 		{F28274C3-D3DC-46BE-B770-C888C57BF261}.Release|x64.Build.0 = Release|x64
+		{B6E3C1A2-5D4F-4E8A-9C7B-2F1D3A4E5B60}.Debug|x64.ActiveCfg = Debug|x64
+		{B6E3C1A2-5D4F-4E8A-9C7B-2F1D3A4E5B60}.Debug|x64.Build.0 = Debug|x64
+		{B6E3C1A2-5D4F-4E8A-9C7B-2F1D3A4E5B60}.Release|x64.ActiveCfg = Release|x64
+		{B6E3C1A2-5D4F-4E8A-9C7B-2F1D3A4E5B60}.Release|x64.Build.0 = Release|x64
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE
