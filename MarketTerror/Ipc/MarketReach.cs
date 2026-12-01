@@ -145,9 +145,7 @@ namespace MarketTerror.Ipc
         return $"{scope.AnchorWorld} is not a public world.";
       }
 
-      // Oceania takes visitors from every region.
-      if (string.Equals(home.Region, target.Region, StringComparison.Ordinal)
-        || string.Equals(target.Region, WorldRegions.Oceania, StringComparison.Ordinal))
+      if (WorldRegions.CanTravel(home.Region, target.Region))
       {
         return string.Empty;
       }

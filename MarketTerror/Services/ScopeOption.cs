@@ -47,7 +47,7 @@ namespace MarketTerror.Services
     /// <summary>
     /// Gets the name a single Universalis call is made against.
     /// </summary>
-    /// <remarks>Anything reaching past it, such as the Oceania add-on, is fetched separately.</remarks>
+    /// <remarks>Anything reaching past it, such as the regions a character can travel to, is fetched separately.</remarks>
     public string Query => this.Targets[0];
   }
 }

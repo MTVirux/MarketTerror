@@ -449,7 +449,7 @@ namespace MarketTerror.GUI
         return;
       }
 
-      this.MarketData.Refresh(this.SelectedItem.Value, this.Worlds.QueryTarget, this.Worlds.IncludesOceania);
+      this.MarketData.Refresh(this.SelectedItem.Value, this.Worlds.QueryTargets);
     }
 
     /// <summary>

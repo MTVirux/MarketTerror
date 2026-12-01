@@ -144,9 +144,17 @@ changed while it was queued.
 | Current world cannot be read | Rejected, saying so. |
 | Scope is the current world | Reachable. |
 | Lifestream not loaded | `Lifestream is not loaded, so this character can only buy on Cerberus.` |
-| Target is in the home world's region | Reachable. |
-| Target is in Oceania | Reachable from any region. |
+| Target is in the home world's region, or one it can travel to | Reachable. |
 | Anything else | `Cerberus is in Europe; characters from there cannot travel to Japan.` |
+
+Every region reaches itself. Besides that:
+
+| Home region | Can also travel to |
+|---|---|
+| `North-America` | `Europe`, `Oceania` |
+| `Europe` | `North-America`, `Oceania` |
+| `Japan` | `Oceania` |
+| `Oceania` | - |
 
 ## States and reports
 

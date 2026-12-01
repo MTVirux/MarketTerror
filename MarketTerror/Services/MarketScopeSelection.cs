@@ -19,7 +19,8 @@ namespace MarketTerror.Services
   /// <remarks>
   /// The world picker overrides what the scope picker is anchored to: the scope entries always name
   /// the picked world's data centre, list that data centre's worlds underneath, and reach across its
-  /// region - or the character's home region, when the picked world is on Oceania.
+  /// region - or the character's home region, when the picked world is on a region the character can
+  /// visit but that cannot travel back to theirs, such as Oceania.
   /// </remarks>
   public abstract class MarketScopeSelection
   {
@@ -127,12 +128,7 @@ namespace MarketTerror.Services
     /// <summary>
     /// Gets a value indicating whether the selection spans more than one data centre.
     /// </summary>
-    public bool IsRegionWide => this.Scope is MarketScope.Region or MarketScope.RegionWithOceania;
-
-    /// <summary>
-    /// Gets a value indicating whether the Oceania data centre is priced alongside the selection.
-    /// </summary>
-    public bool IncludesOceania => this.Scope == MarketScope.RegionWithOceania;
+    public bool IsRegionWide => this.Scope is MarketScope.Region or MarketScope.RegionWithTravel;
 
     /// <summary>
     /// Gets the world the character is on, which the picker falls back to and is marked with.
@@ -216,7 +212,7 @@ namespace MarketTerror.Services
 
     /// <summary>
     /// Gets the world the character was made on, which the region entries are named after while
-    /// the anchor sits on Oceania.
+    /// the anchor sits on a region that cannot travel back to it.
     /// </summary>
     /// <remarks>The last one seen is kept while nobody is logged in, the same way <see cref="DefaultWorld"/> is.</remarks>
     private string HomeWorld
@@ -298,9 +294,9 @@ namespace MarketTerror.Services
     /// <see cref="QueryTargets"/> does.
     /// </returns>
     /// <remarks>
-    /// A stored scope reads its region off its own anchor world, so an anchor sitting on Oceania is
-    /// pulled back to the character's home world for the region entries - otherwise the entry would
-    /// price Oceania while the picker was naming the home region.
+    /// A stored scope reads its region off its own anchor world, so an anchor the picker names the home
+    /// region for is pulled back to the character's home world for the region entries - otherwise the
+    /// entry would price the visited region while the picker was naming the home one.
     /// </remarks>
     public ListingScope ToListingScope()
     {
@@ -312,7 +308,7 @@ namespace MarketTerror.Services
         return new ListingScope(string.Empty, level);
       }
 
-      var regionWide = level is MarketScope.Region or MarketScope.RegionWithOceania;
+      var regionWide = level is MarketScope.Region or MarketScope.RegionWithTravel;
 
       if (regionWide && !string.Equals(this.RegionFor(anchor), anchor.Region, StringComparison.Ordinal))
       {
@@ -341,10 +337,10 @@ namespace MarketTerror.Services
 
     private static IEnumerable<ScopeOption> BuildOptions(WorldCatalogue catalogue, WorldEntry anchor, string region, string marked)
     {
-      // Oceania already reaches itself at plain region scope, so there is nothing to add on.
-      if (region != WorldRegions.Oceania)
+      // A region that travels nowhere else already reaches everything at plain region scope.
+      if (WorldRegions.Destinations(region).Count > 0)
       {
-        yield return new ScopeOption(MarketScope.RegionWithOceania, new[] { region, WorldRegions.Oceania });
+        yield return new ScopeOption(MarketScope.RegionWithTravel, WorldRegions.Reach(region));
       }
 
       yield return new ScopeOption(MarketScope.Region, new[] { region });
@@ -390,20 +386,17 @@ namespace MarketTerror.Services
     }
 
     /// <summary>
-    /// Names the region the entries reach across. Oceania is the one data centre that can be
-    /// visited from another region, so a visitor standing on it keeps their own region in the
-    /// picker while the data centre and world entries stay on Oceania.
+    /// Names the region the entries reach across. A visitor standing on a region that cannot
+    /// travel back to theirs keeps their own region in the picker, while the data centre and world
+    /// entries stay on the one they are visiting.
     /// </summary>
     /// <param name="anchor">The world the scopes are anchored to.</param>
     /// <returns>The region name.</returns>
     private string RegionFor(WorldEntry anchor)
     {
-      if (anchor.Region != WorldRegions.Oceania)
-      {
-        return anchor.Region;
-      }
+      var home = this.Plugin.WorldCatalogue.Find(this.HomeWorld)?.Region ?? string.Empty;
 
-      return this.Plugin.WorldCatalogue.Find(this.HomeWorld)?.Region ?? anchor.Region;
+      return WorldRegions.ScopeRegion(anchor.Region, home);
     }
 
     private int RestoreSelection(WorldEntry? anchor)
@@ -415,8 +408,8 @@ namespace MarketTerror.Services
 
       var stored = this.StoredScope;
 
-      // Nothing is offered the "+ Oceania" entry once Oceania is the region, so it settles for the plain one.
-      if (stored == MarketScope.RegionWithOceania && !this.options.Any(o => o.Scope == stored))
+      // A region that travels nowhere else has no travel entry, so it settles for the plain one.
+      if (stored == MarketScope.RegionWithTravel && !this.options.Any(o => o.Scope == stored))
       {
         stored = MarketScope.Region;
       }

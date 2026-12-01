@@ -25,8 +25,8 @@ namespace MarketTerror.Models
     Region = 2,
 
     /// <summary>
-    /// The selected world's region, with the Oceania data centre priced alongside it.
+    /// The selected world's region, with every region a character from there can travel to priced alongside it.
     /// </summary>
-    RegionWithOceania = 3,
+    RegionWithTravel = 3,
   }
 }

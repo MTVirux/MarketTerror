@@ -5,11 +5,11 @@
 namespace MarketTerror.Services
 {
   using System;
+  using System.Collections.Generic;
   using System.Linq;
   using System.Threading;
   using System.Threading.Tasks;
   using Lumina.Excel.Sheets;
-  using MarketTerror.Helpers;
   using MarketTerror.Models.FFXIVMT;
   using MarketTerror.Models.Universalis;
 
@@ -84,10 +84,14 @@ namespace MarketTerror.Services
     /// Starts fetching market data and gilflux rankings for an item, cancelling any fetch already in flight.
     /// </summary>
     /// <param name="item">The item to fetch data for.</param>
-    /// <param name="queryTarget">The world, data centre or region to query.</param>
-    /// <param name="includeOceania">True to merge the Oceania data centre's listings into the result.</param>
-    public void Refresh(Item item, string queryTarget, bool includeOceania)
+    /// <param name="targets">The world, data centre or region names to query. The first one's data is merged with the rest's.</param>
+    public void Refresh(Item item, IReadOnlyList<string> targets)
     {
+      ArgumentNullException.ThrowIfNull(targets);
+
+      var targetNames = targets.ToArray();
+      var queryTarget = targetNames.Length > 0 ? targetNames[0] : string.Empty;
+
       this.MarketData = null;
       this.Gilflux = null;
 
@@ -106,7 +110,7 @@ namespace MarketTerror.Services
       this.currentRefreshTask = Task.Run(
         async () =>
         {
-          var cached = this.cache.Get(itemId, queryTarget, includeOceania);
+          var cached = this.cache.Get(itemId, targetNames);
 
           if (cached != null)
           {
@@ -125,9 +129,9 @@ namespace MarketTerror.Services
                 cancellationTokenSource.Token)
               .ConfigureAwait(false);
 
-            if (includeOceania)
+            foreach (var target in targetNames.Skip(1))
             {
-              await this.MergeOceania(itemId, cancellationTokenSource.Token).ConfigureAwait(false);
+              await this.Merge(itemId, target, cancellationTokenSource.Token).ConfigureAwait(false);
             }
           }
           catch (AggregateException ae)
@@ -144,7 +148,7 @@ namespace MarketTerror.Services
 
           if (this.MarketData != null)
           {
-            this.cache.Put(itemId, queryTarget, includeOceania, this.MarketData);
+            this.cache.Put(itemId, targetNames, this.MarketData);
           }
 
           this.IsLoadingGilflux = true;
@@ -185,34 +189,34 @@ namespace MarketTerror.Services
       this.isDisposed = true;
     }
 
-    private async Task MergeOceania(uint itemId, CancellationToken cancellationToken)
+    private async Task Merge(uint itemId, string target, CancellationToken cancellationToken)
     {
-      var oceania = await this.plugin.UniversalisClient
+      var extra = await this.plugin.UniversalisClient
         .GetMarketData(
           itemId,
-          WorldRegions.Oceania,
+          target,
           this.plugin.Config.ListingCount,
           this.plugin.Config.HistoryCount,
           cancellationToken)
         .ConfigureAwait(false);
 
-      if (oceania == null)
+      if (extra == null)
       {
         return;
       }
 
       if (this.MarketData == null)
       {
-        this.MarketData = oceania;
+        this.MarketData = extra;
         return;
       }
 
-      foreach (var listing in oceania.Listings)
+      foreach (var listing in extra.Listings)
       {
         this.MarketData.Listings.Add(listing);
       }
 
-      foreach (var history in oceania.RecentHistory)
+      foreach (var history in extra.RecentHistory)
       {
         this.MarketData.RecentHistory.Add(history);
       }

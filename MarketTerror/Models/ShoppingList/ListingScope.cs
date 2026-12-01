@@ -55,9 +55,7 @@ namespace MarketTerror.Models.ShoppingList
       {
         MarketScope.DataCentre => new[] { anchor.DataCentre },
         MarketScope.Region => new[] { anchor.Region },
-        MarketScope.RegionWithOceania => anchor.Region == WorldRegions.Oceania
-          ? new[] { anchor.Region }
-          : new[] { anchor.Region, WorldRegions.Oceania },
+        MarketScope.RegionWithTravel => WorldRegions.Reach(anchor.Region),
         _ => new[] { anchor.Name },
       };
     }

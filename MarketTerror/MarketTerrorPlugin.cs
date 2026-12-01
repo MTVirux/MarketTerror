@@ -591,7 +591,7 @@ namespace MarketTerror
       // The two cross-world flags became one scope, and the Oceania toggle folded into it at its old default.
       if (this.Config.CrossDataCenter)
       {
-        this.Config.MarketBoardScope = MarketScope.RegionWithOceania;
+        this.Config.MarketBoardScope = MarketScope.RegionWithTravel;
       }
       else if (this.Config.CrossWorld)
       {
