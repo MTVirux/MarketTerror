@@ -15,6 +15,7 @@ namespace MarketTerror.Services
   using System.Threading.Tasks;
   using Dalamud.Plugin.Services;
   using Lumina.Excel.Sheets;
+  using MarketTerror.Helpers;
   using MarketTerror.Models.ShoppingList;
 
   /// <summary>
@@ -27,6 +28,10 @@ namespace MarketTerror.Services
   /// under it is resolved, so an entry chooses out of the whole scope rather than out of whichever part
   /// answered first. Each answer is revealed over the time the next one is expected to take, so the
   /// progress line climbs steadily instead of jumping.
+  /// <para>
+  /// A pair that could not be fetched from every target is not resolved at all: its entries keep the
+  /// listings they had, are marked with why, and the job lists it in <see cref="Problems"/>.
+  /// </para>
   /// </remarks>
   public sealed class ShoppingListBulkAdd : IDisposable
   {
@@ -46,6 +51,11 @@ namespace MarketTerror.Services
     /// One item per priced market and item pair, in query order, null when the pair has no entry to show.
     /// </summary>
     private readonly Queue<ListingEntry?> pendingReveal = new Queue<ListingEntry?>();
+
+    /// <summary>
+    /// One line per item the current or last job could not price. Only touched on the framework thread.
+    /// </summary>
+    private readonly List<string> problems = new List<string>();
 
     private double revealPerMillisecond;
 
@@ -90,6 +100,20 @@ namespace MarketTerror.Services
     public bool IsRunning => this.job is { IsCompleted: false } || this.pendingReveal.Count > 0;
 
     /// <summary>
+    /// Gets what the current or last job could not price, one "item: reason" line per item.
+    /// </summary>
+    /// <remarks>Read on the framework thread only. Emptied when the next job starts.</remarks>
+    public IReadOnlyList<string> Problems => this.problems;
+
+    /// <summary>
+    /// Forgets the problems the last job ran into. The entries keep their own marks until they are priced.
+    /// </summary>
+    public void DismissProblems()
+    {
+      this.problems.Clear();
+    }
+
+    /// <summary>
     /// Starts adding a category to the buy list, unless a job is already running.
     /// </summary>
     /// <param name="categoryName">The name of the category, shown while the job runs.</param>
@@ -125,10 +149,15 @@ namespace MarketTerror.Services
     /// <param name="label">What to call the job while it runs, or null for the whole list.</param>
     /// <param name="includeSalesTax">Whether the prices have the gil sales tax folded in, or null to go by the settings.</param>
     /// <param name="finished">
-    /// Called once on the framework thread when the job ends, with true when everything was priced and
-    /// false when it was cancelled or failed. Never called when no job was started.
+    /// Called once on the framework thread when the job ends, with true when it got through every entry
+    /// and false when it was cancelled or stopped on an error. An entry it got through can still have
+    /// failed to price; that one carries a <see cref="ListingEntry.RefreshError"/>. Never called when no
+    /// job was started.
     /// </param>
-    /// <returns>True when a job was started.</returns>
+    /// <returns>
+    /// True when a job was started. False when one is already running, nothing was passed, or none of
+    /// the entries has a market that can be priced, which is then listed in <see cref="Problems"/>.
+    /// </returns>
     public bool StartRefresh(IEnumerable<ListingEntry> entries, string? label = null, bool? includeSalesTax = null, Action<bool>? finished = null)
     {
       ArgumentNullException.ThrowIfNull(entries);
@@ -200,16 +229,31 @@ namespace MarketTerror.Services
 
       var catalogue = this.plugin.WorldCatalogue;
 
-      // A scope whose anchor world is not in the catalogue has nowhere to ask, so its entries are left
-      // out rather than being marked as waiting for an answer that never comes.
-      var groups = entries
+      var byScope = entries
         .GroupBy(e => e.Scope)
         .Select(g => (
           Targets: g.Key.Targets(catalogue).ToArray(),
           Items: g.Select(e => e.SourceItem.RowId).Distinct().ToArray(),
           Entries: g.ToArray()))
-        .Where(g => g.Targets.Length > 0)
         .ToArray();
+
+      var groups = byScope.Where(g => g.Targets.Length > 0).ToArray();
+
+      this.problems.Clear();
+      this.CategoryName = label;
+
+      // A scope whose anchor world is not in the catalogue has nowhere to ask, so its entries are left
+      // out rather than being marked as waiting for an answer that never comes - and say so, rather
+      // than quietly keeping whatever they showed before.
+      foreach (var entry in byScope.Where(g => g.Targets.Length == 0).SelectMany(g => g.Entries))
+      {
+        var reason = entry.Scope.AnchorWorld.Length == 0
+          ? "its market has no world to price around"
+          : $"its market is anchored on {entry.Scope.AnchorWorld}, which is not a world the plugin knows";
+
+        entry.MarkRefreshFailed(reason);
+        this.AddProblem(entry, reason);
+      }
 
       if (groups.Length == 0)
       {
@@ -225,7 +269,6 @@ namespace MarketTerror.Services
       this.plugin.ShoppingList.ClearOutcomes(touched.Contains);
       this.plugin.ShoppingList.MarkRefreshing(touched);
 
-      this.CategoryName = label;
       this.Counted = 0;
       this.Total = groups.Sum(g => g.Items.Length);
       this.lastRevealUtc = DateTime.UtcNow;
@@ -257,6 +300,7 @@ namespace MarketTerror.Services
             var cooldowns = firstRequest ? group.Targets.Length - 1 : group.Targets.Length;
             var startedUtc = DateTime.UtcNow;
             var onSale = new List<ResolvedListing>();
+            var failures = new List<string>();
 
             foreach (var target in group.Targets)
             {
@@ -268,11 +312,28 @@ namespace MarketTerror.Services
               firstRequest = false;
               queries++;
 
-              onSale.AddRange(await this.FetchListings(itemId, target, quality, includeSalesTax, token).ConfigureAwait(false));
+              var (listings, error) = await this.FetchListings(itemId, target, quality, includeSalesTax, token).ConfigureAwait(false);
+
+              if (error.Length > 0)
+              {
+                failures.Add($"{target}: {error}");
+              }
+              else
+              {
+                onSale.AddRange(listings);
+              }
             }
 
             token.ThrowIfCancellationRequested();
-            priced++;
+
+            // Part of a scope is not the scope: resolving against what did answer could pick a dearer
+            // listing than one sitting on the target that did not, so the whole pair counts as failed.
+            var failure = string.Join("; ", failures);
+
+            if (failure.Length == 0)
+            {
+              priced++;
+            }
 
             // How long this pair's requests really took, so its answer is revealed over the time the
             // next one needs.
@@ -281,7 +342,7 @@ namespace MarketTerror.Services
 
             // The buy list is read while the window draws, so it may only be touched on the framework thread.
             await this.plugin.Framework
-              .RunOnFrameworkThread(() => this.Apply(forItem, onSale, window))
+              .RunOnFrameworkThread(() => this.Apply(forItem, onSale, failure, window))
               .ConfigureAwait(false);
           }
         }
@@ -300,13 +361,28 @@ namespace MarketTerror.Services
 
         await this.plugin.Framework.RunOnFrameworkThread(() => this.RecordStats(stats)).ConfigureAwait(false);
       }
-      catch (OperationCanceledException)
+      catch (OperationCanceledException) when (token.IsCancellationRequested)
       {
         this.plugin.Log.Debug($"Cancelled pricing {this.CategoryName}.");
       }
       catch (Exception ex)
       {
         this.plugin.Log.Error(ex, $"Pricing {this.CategoryName} stopped on an unexpected error.");
+
+        // Whatever the job had not reached yet would otherwise read "Refreshing" for good.
+        var left = groups.SelectMany(g => g.Entries).ToArray();
+        var reason = $"pricing stopped on an unexpected error: {ex.Message}";
+
+        try
+        {
+          await this.plugin.Framework
+            .RunOnFrameworkThread(() => this.Abandon(left, reason))
+            .ConfigureAwait(false);
+        }
+        catch (Exception abandonError)
+        {
+          this.plugin.Log.Error(abandonError, $"Could not mark what {this.CategoryName} left unpriced.");
+        }
       }
 
       if (finished != null)
@@ -329,13 +405,13 @@ namespace MarketTerror.Services
     /// <param name="hq">True for high quality listings only, false for normal quality only, null for both.</param>
     /// <param name="includeSalesTax">Whether the prices have the gil sales tax folded in, or null to go by the settings.</param>
     /// <param name="token">Cancels the fetch.</param>
-    /// <returns>The listings, or none when the request could not be made.</returns>
+    /// <returns>The listings and an empty error, or no listings and why the request failed.</returns>
     /// <remarks>
-    /// A request that never landed comes back empty rather than as a failure of its own. An entry
-    /// resolved against nothing goes unlisted, which is the honest answer: the plugin no longer knows
-    /// what is on sale, and a price it can no longer stand behind is worse than none.
+    /// A request that never landed is a failure of its own, not an empty market: read as "nothing on
+    /// sale" it would drop the entry's listings and mark a direct entry's listing as sold, which is
+    /// exactly what the user cannot tell apart from a real answer.
     /// </remarks>
-    private async Task<IReadOnlyList<ResolvedListing>> FetchListings(uint itemId, string target, bool? hq, bool? includeSalesTax, CancellationToken token)
+    private async Task<(IReadOnlyList<ResolvedListing> Listings, string Error)> FetchListings(uint itemId, string target, bool? hq, bool? includeSalesTax, CancellationToken token)
     {
       try
       {
@@ -345,15 +421,24 @@ namespace MarketTerror.Services
 
         var withTax = includeSalesTax ?? !this.plugin.Config.NoGilSalesTax;
 
-        return data.Listings
+        var listings = data.Listings
           .Select(listing => ResolvedListing.FromListing(listing, withTax, data.WorldName ?? target))
           .ToArray();
+
+        return (listings, string.Empty);
+      }
+      catch (OperationCanceledException ex) when (!token.IsCancellationRequested)
+      {
+        // HttpClient gives up on a request that takes too long by cancelling it, which is not the job
+        // being cancelled and must not end it.
+        this.plugin.Log.Warning(ex, $"Timed out on item {itemId} on {target} while pricing {this.CategoryName}.");
+        return (Array.Empty<ResolvedListing>(), UniversalisFailure.TimedOut);
       }
       catch (Exception ex) when (ex is HttpRequestException or JsonException or InvalidOperationException)
       {
         // One bad request should not abandon the rest of the job, so only this pair is given up on.
-        this.plugin.Log.Warning(ex, $"Skipped item {itemId} on {target} while pricing {this.CategoryName}.");
-        return Array.Empty<ResolvedListing>();
+        this.plugin.Log.Warning(ex, $"Could not price item {itemId} on {target} while pricing {this.CategoryName}.");
+        return (Array.Empty<ResolvedListing>(), UniversalisFailure.Describe(ex));
       }
     }
 
@@ -362,14 +447,28 @@ namespace MarketTerror.Services
     /// </summary>
     /// <param name="entries">The entries the answer is for.</param>
     /// <param name="onSale">Every listing of their item across their market, which can be none.</param>
+    /// <param name="failure">Why part of the market did not answer, or an empty string when all of it did.</param>
     /// <param name="windowMilliseconds">How long the next answer is expected to take.</param>
-    private void Apply(ListingEntry[] entries, IReadOnlyList<ResolvedListing> onSale, double windowMilliseconds)
+    private void Apply(ListingEntry[] entries, IReadOnlyList<ResolvedListing> onSale, string failure, double windowMilliseconds)
     {
       // Only the resolver decides what an entry buys, so a direct entry stays on its own listing even
       // though it is priced off the same array as everything else.
       foreach (var entry in entries)
       {
-        this.plugin.ShoppingList.ApplyMatches(entry, ListingResolver.Resolve(entry, onSale));
+        if (failure.Length > 0)
+        {
+          entry.MarkRefreshFailed(failure);
+        }
+        else
+        {
+          this.plugin.ShoppingList.ApplyMatches(entry, ListingResolver.Resolve(entry, onSale));
+        }
+      }
+
+      // Every entry here is the same item, so the pair is one line however many entries share it.
+      if (failure.Length > 0 && entries.Length > 0)
+      {
+        this.AddProblem(entries[0], failure);
       }
 
       // One step per market and item pair, so the count reaches the total however many entries share one.
@@ -377,6 +476,36 @@ namespace MarketTerror.Services
 
       this.revealPerMillisecond = this.pendingReveal.Count / Math.Max(windowMilliseconds, 1d);
       this.lastRevealUtc = DateTime.UtcNow;
+    }
+
+    /// <summary>
+    /// Marks every entry a job had not got to yet as not priced, after the job stopped on an error.
+    /// </summary>
+    /// <param name="entries">Every entry the job was given.</param>
+    /// <param name="reason">Why it stopped.</param>
+    private void Abandon(IEnumerable<ListingEntry> entries, string reason)
+    {
+      var left = entries.Where(e => e.Refreshing).ToArray();
+
+      foreach (var entry in left)
+      {
+        entry.MarkRefreshFailed(reason);
+      }
+
+      foreach (var entry in left.DistinctBy(e => e.SourceItem.RowId))
+      {
+        this.AddProblem(entry, reason);
+      }
+    }
+
+    /// <summary>
+    /// Writes down that an item could not be priced, for the window to show.
+    /// </summary>
+    /// <param name="entry">One of the item's entries.</param>
+    /// <param name="reason">Why it could not be priced.</param>
+    private void AddProblem(ListingEntry entry, string reason)
+    {
+      this.problems.Add($"{entry.SourceItem.Name.ExtractText()}: {reason}");
     }
 
     private void HandleFrameworkUpdateEvent(IFramework framework)

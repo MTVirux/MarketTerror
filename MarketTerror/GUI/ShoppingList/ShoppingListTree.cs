@@ -37,6 +37,11 @@ namespace MarketTerror.GUI.ShoppingList
     private const string NoValue = "-";
 
     /// <summary>
+    /// What a row with nothing to show reads as when the last attempt to price it failed.
+    /// </summary>
+    private const string PriceFailed = "Failed";
+
+    /// <summary>
     /// What a listing whose retainer has no name reads as.
     /// </summary>
     private const string UnnamedRetainer = "Unnamed retainer";
@@ -433,6 +438,54 @@ namespace MarketTerror.GUI.ShoppingList
     }
 
     /// <summary>
+    /// Spells out why the last pricing of a row's entries failed.
+    /// </summary>
+    /// <param name="entries">The entries under the row.</param>
+    /// <returns>The explanation, or an empty string when every entry was priced.</returns>
+    private static string RefreshProblem(IEnumerable<ListingEntry> entries)
+    {
+      var failed = entries.Where(e => e.RefreshError.Length > 0).ToArray();
+
+      if (failed.Length == 0)
+      {
+        return string.Empty;
+      }
+
+      // A row over several items says which one each reason belongs to.
+      var manyItems = failed.Select(e => e.SourceItem.RowId).Distinct().Count() > 1;
+
+      var reasons = failed
+        .Select(e => manyItems ? $"{e.SourceItem.Name.ExtractText()}: {e.RefreshError}" : e.RefreshError)
+        .Distinct(StringComparer.Ordinal)
+        .ToArray();
+
+      var text = reasons.Length == 1
+        ? $"Could not be priced: {reasons[0]}"
+        : "Could not be priced:\n  " + string.Join("\n  ", reasons);
+
+      // A failed pricing leaves the listings alone, so whatever is still shown is older than the click.
+      return failed.Any(e => e.Matches.Count > 0)
+        ? text + "\nThe figures shown are from the last pricing that worked."
+        : text;
+    }
+
+    /// <summary>
+    /// Puts two tooltips on one item, one under the other.
+    /// </summary>
+    /// <param name="first">The first tooltip, which can be empty.</param>
+    /// <param name="second">The second tooltip, which can be empty.</param>
+    /// <returns>The joined tooltip.</returns>
+    private static string JoinTooltips(string first, string second)
+    {
+      if (first.Length == 0)
+      {
+        return second;
+      }
+
+      return second.Length == 0 ? first : $"{first}\n\n{second}";
+    }
+
+    /// <summary>
     /// Spells out why a row bought nothing, for the tooltip on its name.
     /// </summary>
     /// <param name="reason">The row's own reason, or an empty string when it has none.</param>
@@ -699,17 +752,19 @@ namespace MarketTerror.GUI.ShoppingList
         this.DrawItemIcon(item.Value, roll.Listed && roll.QuantityNq == 0);
       }
 
+      var problem = roll.ShowsRefreshFailure ? RefreshProblem(node.AllEntries) : string.Empty;
+
       ImGui.PushStyleColor(ImGuiCol.Text, this.NameColour(node.Outcome, roll.Listed || node.Refreshing));
       ImGui.Text(node.Label);
       ImGui.PopStyleColor();
-      Utilities.HoverTooltip(FailTooltip(string.Empty, node.AllEntries.SelectMany(e => e.Matches)));
+      Utilities.HoverTooltip(JoinTooltips(problem, FailTooltip(string.Empty, node.AllEntries.SelectMany(e => e.Matches))));
 
       if (item.HasValue)
       {
         this.DrawItemMenu(item.Value, ContextScope(node), key, request);
       }
 
-      this.DrawRollUp(roll, null);
+      this.DrawRollUp(roll, null, problem);
       this.DrawNodeActions(node, key, request);
 
       if (!open)
@@ -956,10 +1011,12 @@ namespace MarketTerror.GUI.ShoppingList
 
       var open = this.DrawEntryExpander(entry, key);
 
+      var problem = roll.ShowsRefreshFailure ? RefreshProblem(new[] { entry }) : string.Empty;
+
       ImGui.PushStyleColor(ImGuiCol.Text, this.NameColour(entry.Outcome, !entry.Unlisted));
       ImGui.Text(entry.Summary);
       ImGui.PopStyleColor();
-      Utilities.HoverTooltip(FailTooltip(entry.FailReason, entry.Matches));
+      Utilities.HoverTooltip(JoinTooltips(problem, FailTooltip(entry.FailReason, entry.Matches)));
 
       if (inline != null)
       {
@@ -975,7 +1032,7 @@ namespace MarketTerror.GUI.ShoppingList
         this.DrawListingStatus(inline);
       }
 
-      this.DrawRollUp(roll, open ? null : entry);
+      this.DrawRollUp(roll, open ? null : entry, problem);
       this.DrawEntryActions(entry, key, request);
 
       if (!open)
@@ -1559,51 +1616,78 @@ namespace MarketTerror.GUI.ShoppingList
     /// </summary>
     /// <param name="roll">The figures the row draws.</param>
     /// <param name="hovered">The entry whose listings to spell out on hover, or null for none.</param>
-    private void DrawRollUp(RollUp roll, ListingEntry? hovered)
+    /// <param name="problem">Why the row could not be priced, or an empty string when it was.</param>
+    private void DrawRollUp(RollUp roll, ListingEntry? hovered, string problem)
     {
       var dim = roll.Refreshing || !roll.Listed;
-      var gil = dim ? this.theme.TextDim : this.theme.GilText;
+
+      // Figures the last pricing could not stand behind are drawn as a failure, not as a price.
+      var gil = roll.ShowsRefreshFailure
+        ? this.theme.BuyFailed
+        : dim ? this.theme.TextDim : this.theme.GilText;
 
       ImGui.TableSetColumnIndex(1);
       ImGui.PushStyleColor(ImGuiCol.Text, gil);
       RightAligned(this.PriceText(roll), this.priceWidth);
       ImGui.PopStyleColor();
-      this.ListingTooltip(hovered);
+      this.ListingTooltip(hovered, problem);
 
       ImGui.TableSetColumnIndex(2);
       ImGui.PushStyleColor(ImGuiCol.Text, this.theme.TextDim);
       RightAligned(QtyText(roll), this.qtyWidth);
       ImGui.PopStyleColor();
-      this.ListingTooltip(hovered);
+      this.ListingTooltip(hovered, problem);
 
       ImGui.TableSetColumnIndex(3);
       ImGui.PushStyleColor(ImGuiCol.Text, gil);
       RightAligned(this.TotalText(roll), this.totalWidth);
       ImGui.PopStyleColor();
-      this.ListingTooltip(hovered);
+      this.ListingTooltip(hovered, problem);
 
       ImGui.TableSetColumnIndex(4);
       ImGui.PushStyleColor(ImGuiCol.Text, dim ? this.theme.TextDim : this.theme.Text);
       RightAligned(WorldText(roll), this.worldWidth);
       ImGui.PopStyleColor();
-      this.ListingTooltip(hovered);
+      this.ListingTooltip(hovered, problem);
     }
 
     /// <summary>
-    /// Spells out an entry's listings while the cursor is over one of its figures.
+    /// Spells out why a row could not be priced, and an entry's listings, while the cursor is over one
+    /// of its figures.
     /// </summary>
-    /// <param name="entry">The entry being hovered, or null when the row has nothing to spell out.</param>
-    private void ListingTooltip(ListingEntry? entry)
+    /// <param name="entry">The entry being hovered, or null when the row has no listings to spell out.</param>
+    /// <param name="problem">Why the row could not be priced, or an empty string when it was.</param>
+    private void ListingTooltip(ListingEntry? entry, string problem)
     {
-      // An open entry already has all of this under it.
-      if (entry == null || !HasListingRows(entry) || !ImGui.IsItemHovered())
+      // An open entry already has its listings under it.
+      var listed = entry != null && HasListingRows(entry) ? entry : null;
+
+      if ((listed == null && problem.Length == 0) || !ImGui.IsItemHovered())
       {
         return;
       }
 
       ImGui.BeginTooltip();
 
-      foreach (var listing in this.SortedListings(entry.Matches))
+      if (problem.Length > 0)
+      {
+        ImGui.PushStyleColor(ImGuiCol.Text, this.theme.BuyFailed);
+        ImGui.Text(problem);
+        ImGui.PopStyleColor();
+      }
+
+      if (listed == null)
+      {
+        ImGui.EndTooltip();
+        return;
+      }
+
+      if (problem.Length > 0)
+      {
+        ImGui.Separator();
+      }
+
+      foreach (var listing in this.SortedListings(listed.Matches))
       {
         var price = listing.Price.ToString("N0", CultureInfo.CurrentCulture);
 
@@ -1700,7 +1784,12 @@ namespace MarketTerror.GUI.ShoppingList
         return "Refreshing";
       }
 
-      return roll.Listed ? this.Gil(roll.Price) : NoValue;
+      if (roll.Listed)
+      {
+        return this.Gil(roll.Price);
+      }
+
+      return roll.ShowsRefreshFailure ? PriceFailed : NoValue;
     }
 
     /// <summary>
@@ -1715,7 +1804,12 @@ namespace MarketTerror.GUI.ShoppingList
         return "Refreshing";
       }
 
-      return roll.Listed ? this.Gil(roll.Total) : NoValue;
+      if (roll.Listed)
+      {
+        return this.Gil(roll.Total);
+      }
+
+      return roll.ShowsRefreshFailure ? PriceFailed : NoValue;
     }
 
     /// <summary>
@@ -1739,7 +1833,7 @@ namespace MarketTerror.GUI.ShoppingList
     /// </remarks>
     private readonly struct RollUp
     {
-      private RollUp(double price, long quantity, long quantityHq, long quantityNq, double total, string world, bool refreshing)
+      private RollUp(double price, long quantity, long quantityHq, long quantityNq, double total, string world, bool refreshing, bool refreshFailed)
       {
         this.Price = price;
         this.Quantity = quantity;
@@ -1748,6 +1842,7 @@ namespace MarketTerror.GUI.ShoppingList
         this.Total = total;
         this.World = world;
         this.Refreshing = refreshing;
+        this.RefreshFailed = refreshFailed;
       }
 
       /// <summary>Gets the cheapest price per unit the row buys at.</summary>
@@ -1771,8 +1866,17 @@ namespace MarketTerror.GUI.ShoppingList
       /// <summary>Gets a value indicating whether the row is waiting for a new price.</summary>
       public bool Refreshing { get; }
 
+      /// <summary>Gets a value indicating whether the last attempt to price the row failed somewhere under it.</summary>
+      public bool RefreshFailed { get; }
+
       /// <summary>Gets a value indicating whether the row has anything left to buy.</summary>
       public bool Listed => this.Quantity > 0;
+
+      /// <summary>
+      /// Gets a value indicating whether the row is drawn as not priced: it failed last time and is not
+      /// being priced again right now.
+      /// </summary>
+      public bool ShowsRefreshFailure => this.RefreshFailed && !this.Refreshing;
 
       /// <summary>
       /// Reads a group's figures.
@@ -1788,7 +1892,8 @@ namespace MarketTerror.GUI.ShoppingList
           node.QuantityNq,
           node.Total,
           node.World,
-          node.Refreshing);
+          node.Refreshing,
+          node.RefreshFailed);
       }
 
       /// <summary>
@@ -1805,7 +1910,8 @@ namespace MarketTerror.GUI.ShoppingList
           entry.QuantityNq,
           entry.Total,
           entry.World,
-          entry.Refreshing);
+          entry.Refreshing,
+          entry.RefreshError.Length > 0);
       }
     }
   }

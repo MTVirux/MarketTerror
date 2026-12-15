@@ -122,6 +122,15 @@ namespace MarketTerror.Models.ShoppingList
     /// <summary>Gets or sets a value indicating whether the entry is waiting for a new price.</summary>
     public bool Refreshing { get; set; }
 
+    /// <summary>
+    /// Gets or sets why the last attempt to price the entry failed, or an empty string when it went through.
+    /// </summary>
+    /// <remarks>
+    /// Not saved to the configuration. A failed pricing leaves the listings alone, so whatever the entry
+    /// still holds is what the last pricing that worked found.
+    /// </remarks>
+    public string RefreshError { get; set; } = string.Empty;
+
     /// <summary>Gets a value indicating whether the entry has nothing left to buy.</summary>
     public bool Unlisted => !this.Refreshing && !this.Live.Any();
 
@@ -157,6 +166,22 @@ namespace MarketTerror.Models.ShoppingList
       this.Matches.AddRange(replacement);
       this.Outcome = BuyOutcome.None;
       this.FailReason = string.Empty;
+      this.RefreshError = string.Empty;
+    }
+
+    /// <summary>
+    /// Records that the entry could not be priced, leaving the listings it already had alone.
+    /// </summary>
+    /// <param name="reason">Why it could not be priced.</param>
+    /// <remarks>
+    /// A request that never landed says nothing about what is on sale, so it must not read as an empty
+    /// market: that would drop the entry's listings and mark a direct entry's listing as gone. Nothing
+    /// saved changes, so the list is not written out.
+    /// </remarks>
+    public void MarkRefreshFailed(string reason)
+    {
+      this.RefreshError = reason ?? string.Empty;
+      this.Refreshing = false;
     }
 
     /// <summary>

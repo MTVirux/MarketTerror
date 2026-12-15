@@ -39,6 +39,11 @@ namespace MarketTerror.GUI.ShoppingList
     private const string ScopeLabel = "New entries:";
 
     /// <summary>
+    /// How many of the items the last pricing could not price are named in the tooltip.
+    /// </summary>
+    private const int ProblemLinesShown = 15;
+
+    /// <summary>
     /// What the scope pickers say for themselves.
     /// </summary>
     private const string ScopeNote =
@@ -211,6 +216,7 @@ namespace MarketTerror.GUI.ShoppingList
       ImGui.TextDisabled(" - use at your own risk");
 
       this.DrawBulkAddProgress();
+      this.DrawRefreshProblems();
       this.DrawBuyProgress();
 
       // Drawn before the table so a frame the table cannot open does not take the popups down with it.
@@ -689,6 +695,51 @@ namespace MarketTerror.GUI.ShoppingList
       {
         bulkAdd.Cancel();
       }
+
+      ImGui.Separator();
+    }
+
+    /// <summary>
+    /// Says which items the last pricing could not price and why, so a refresh that went wrong is not
+    /// mistaken for an empty market.
+    /// </summary>
+    private void DrawRefreshProblems()
+    {
+      var bulkAdd = this.Plugin.ShoppingListBulkAdd;
+      var problems = bulkAdd.Problems;
+
+      if (problems.Count == 0)
+      {
+        return;
+      }
+
+      var items = problems.Count == 1 ? "1 item" : $"{problems.Count.ToString("N0", CultureInfo.CurrentCulture)} items";
+      var sofar = bulkAdd.IsRunning ? " so far" : string.Empty;
+
+      if (!bulkAdd.IsRunning)
+      {
+        if (ImGui.SmallButton("Dismiss##refreshProblems"))
+        {
+          bulkAdd.DismissProblems();
+        }
+
+        Utilities.HoverTooltip("Hide this. Each row stays marked until it is priced.");
+        ImGui.SameLine();
+      }
+
+      ImGui.PushStyleColor(ImGuiCol.Text, this.theme.BuyFailed);
+      ImGui.TextWrapped($"Pricing {bulkAdd.CategoryName}: {items} could not be priced{sofar}. Hover for why.");
+      ImGui.PopStyleColor();
+
+      // A whole list failing at once would otherwise make a tooltip taller than the screen.
+      var lines = problems.Take(ProblemLinesShown).ToList();
+
+      if (problems.Count > ProblemLinesShown)
+      {
+        lines.Add($"... and {(problems.Count - ProblemLinesShown).ToString("N0", CultureInfo.CurrentCulture)} more");
+      }
+
+      Utilities.HoverTooltip(string.Join("\n", lines));
 
       ImGui.Separator();
     }

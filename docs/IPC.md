@@ -85,7 +85,8 @@ listings found are bought (state `Buying`).
   100 listings per item are considered.
 - Items with nothing to buy end up in the report's `skipped` list with a reason, e.g.
   `nothing listed at or under 120 gil in Europe`. They do not raise `ListingFailed`. An item
-  Universalis did not answer for is reported the same way.
+  Universalis did not answer for is skipped the same way, with why it could not be priced, e.g.
+  `could not be priced: Europe: Universalis is rate limiting requests (HTTP 429); try again in a moment`.
 - Settings, reach and the logged in character are checked again once the scan is done, since it can
   take minutes.
 

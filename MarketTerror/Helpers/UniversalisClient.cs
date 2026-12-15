@@ -44,6 +44,15 @@ namespace MarketTerror.Helpers
       "items.listings.pricePerUnit,items.listings.quantity,items.listings.hq,items.listings.tax," +
       "items.listings.worldName,items.listings.listingID,items.listings.retainerID,items.listings.retainerName";
 
+    /// <summary>
+    /// How long one attempt may wait for Universalis to start answering before it is tried again.
+    /// </summary>
+    /// <remarks>
+    /// Universalis answers in well under a second, so the 100 second default only ever held a bulk
+    /// pricing job up on a request that was never coming back.
+    /// </remarks>
+    private static readonly TimeSpan RequestTimeout = TimeSpan.FromSeconds(30);
+
     private readonly MarketTerrorPlugin plugin;
 
     private readonly HttpClient client;
@@ -66,15 +75,21 @@ namespace MarketTerror.Helpers
       this.client = new HttpClient
       {
         BaseAddress = new Uri("https://universalis.app/api/v2/"),
+        Timeout = RequestTimeout,
       };
       this.client.DefaultRequestHeaders.UserAgent.ParseAdd($"MarketTerror/{this.plugin.PluginInterface.Manifest.AssemblyVersion}");
 
+      // Only what can go differently next time is tried again: a rate limit, a server error, a dropped
+      // connection or a request that timed out. A 404 for an item Universalis does not track stays a
+      // 404, and retrying it only held every other item in a bulk job back by a quarter of a minute.
       this.resiliencePipeline = new ResiliencePipelineBuilder()
         .AddRetry(new()
         {
           BackoffType = DelayBackoffType.Exponential,
           MaxRetryAttempts = 3,
-          ShouldHandle = new PredicateBuilder().Handle<HttpRequestException>(),
+          ShouldHandle = new PredicateBuilder()
+            .Handle<HttpRequestException>(UniversalisFailure.IsTransient)
+            .Handle<TaskCanceledException>(ex => ex.InnerException is TimeoutException),
           UseJitter = true,
         })
         .Build();

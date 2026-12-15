@@ -498,6 +498,13 @@ namespace MarketTerror.Ipc
       {
         var live = entry.Live.ToArray();
 
+        // A scan that could not reach Universalis found out nothing, which is not the same as nothing listed.
+        if (entry.RefreshError.Length > 0)
+        {
+          request.Skip(entry, $"could not be priced: {entry.RefreshError}");
+          continue;
+        }
+
         if (live.Length == 0)
         {
           request.SkipUnlisted(entry);

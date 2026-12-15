@@ -132,6 +132,9 @@ namespace MarketTerror.GUI.ShoppingList
     /// <summary>Gets a value indicating whether anything under the node is waiting for a new price.</summary>
     public bool Refreshing => this.AllEntries.Any(e => e.Refreshing);
 
+    /// <summary>Gets a value indicating whether anything under the node could not be priced last time.</summary>
+    public bool RefreshFailed => this.AllEntries.Any(e => e.RefreshError.Length > 0);
+
     /// <summary>Gets how the last buy attempt on the entries under the node ended.</summary>
     public BuyOutcome Outcome
     {
