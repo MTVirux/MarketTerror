@@ -172,6 +172,8 @@ namespace MarketTerror
         () => this.Config.AutoSearchOnMarketBoard,
         () => this.Config.AutoOpenSearchResult);
 
+      this.LifestreamTravel = new LifestreamTravel(this);
+
       this.defaultFontHandle = this.PluginInterface.UiBuilder.FontAtlas.NewDelegateFontHandle(e =>
         e.OnPreBuild(toolkit =>
         {
@@ -410,6 +412,11 @@ namespace MarketTerror
     /// </summary>
     public MarketBoardAutoSearch AutoSearch { get; init; }
 
+    /// <summary>
+    /// Gets the service that sends the character to another world's Market Board through Lifestream.
+    /// </summary>
+    public LifestreamTravel LifestreamTravel { get; init; }
+
     /// <inheritdoc/>
     public void Dispose()
     {
@@ -521,6 +528,9 @@ namespace MarketTerror
 
         // Dispose the auto-search service
         this.AutoSearch.Dispose();
+
+        // Drop any market board trip still waiting for its character to arrive
+        this.LifestreamTravel.Dispose();
 
         // Stop taking buy requests from other plugins before the services they run on go
         this.ipcProvider.Dispose();

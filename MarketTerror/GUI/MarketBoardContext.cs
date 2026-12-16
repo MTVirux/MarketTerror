@@ -765,8 +765,7 @@ namespace MarketTerror.GUI
 
       if (travelEnabled && !alreadyAtMarketBoard && !openedLocalBoard)
       {
-        plugin.CommandManager.ProcessCommand($"/li {worldName} mb");
-        traveled = true;
+        traveled = plugin.LifestreamTravel.TravelToMarketBoard(worldName);
       }
 
       // Auto-search: queue for after the travel, or fill the open Market Board immediately.
