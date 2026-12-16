@@ -11,7 +11,7 @@ Add `buylist` (or `shoppinglist`) to any of those commands to toggle the buy lis
 
 ## Features
 
-- Click on market board listings to travel to that world's market board through `/li <world> mb`; a North America <-> Europe trip, which Lifestream's `/li` does not list, goes as a data centre transfer through Lifestream's IPC instead (Requires [Lifestream](https://github.com/NightmareXIV/Lifestream?tab=readme-ov-file#installation))
+- Click on market board listings to travel to that world's market board through `/li <world> mb`; a world Lifestream cannot travel to is explained in chat instead (Requires [Lifestream](https://github.com/NightmareXIV/Lifestream?tab=readme-ov-file#installation), 2.6.1.10 or later for North America <-> Europe trips)
     - Quickly teleport to the world where items are listed
     - Toggle the feature on/off in plugin settings
 

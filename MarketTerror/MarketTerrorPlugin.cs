@@ -288,6 +288,11 @@ namespace MarketTerror
     public bool IsLifestreamDisabled => this.FindPlugin(LifestreamInternalName) is { IsLoaded: false };
 
     /// <summary>
+    /// Gets the version of the Lifestream plugin that is installed, or null when it is not installed.
+    /// </summary>
+    public Version? LifestreamVersion => this.FindPlugin(LifestreamInternalName)?.Version;
+
+    /// <summary>
     /// Gets the shopping list.
     /// </summary>
     public ShoppingListStore ShoppingList { get; init; }
@@ -528,9 +533,6 @@ namespace MarketTerror
 
         // Dispose the auto-search service
         this.AutoSearch.Dispose();
-
-        // Drop any market board trip still waiting for its character to arrive
-        this.LifestreamTravel.Dispose();
 
         // Stop taking buy requests from other plugins before the services they run on go
         this.ipcProvider.Dispose();

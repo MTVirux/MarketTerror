@@ -765,7 +765,15 @@ namespace MarketTerror.GUI
 
       if (travelEnabled && !alreadyAtMarketBoard && !openedLocalBoard)
       {
-        traveled = plugin.LifestreamTravel.TravelToMarketBoard(worldName);
+        // A trip Lifestream cannot make has been explained in chat. Searching the board of the world the
+        // character is on instead would put another world's listings in front of a buy.
+        if (!plugin.LifestreamTravel.TravelToMarketBoard(worldName))
+        {
+          onFinished?.Invoke(false);
+          return;
+        }
+
+        traveled = true;
       }
 
       // Auto-search: queue for after the travel, or fill the open Market Board immediately.

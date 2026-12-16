@@ -5,23 +5,29 @@
 namespace MarketTerror.Helpers
 {
   /// <summary>
-  /// How a trip to another world's market board is handed to Lifestream.
+  /// Whether a trip to another world's market board can be handed to Lifestream, and why not when it cannot.
   /// </summary>
   internal enum TravelRoute
   {
     /// <summary>
-    /// The <c>/li &lt;world&gt; mb</c> command, which only goes to the worlds Lifestream lists.
+    /// The <c>/li &lt;world&gt; mb</c> command: Lifestream lists the world, or could not be asked.
     /// </summary>
     Command,
-
-    /// <summary>
-    /// A data centre transfer asked for through IPC, for a world in a region the game allows but Lifestream does not list.
-    /// </summary>
-    DataCentreTransfer,
 
     /// <summary>
     /// Nowhere: the character's home region cannot travel to the world's region.
     /// </summary>
     Unreachable,
+
+    /// <summary>
+    /// Nowhere yet: the game allows the trip, but the Lifestream that is installed predates it. Lifestream
+    /// before 2.6.1.10 only knew the home region and Oceania, so it had no route between North America and Europe.
+    /// </summary>
+    NeedsNewerLifestream,
+
+    /// <summary>
+    /// Nowhere: Lifestream does not list the world, for a reason the region rules do not explain.
+    /// </summary>
+    NotListed,
   }
 }
