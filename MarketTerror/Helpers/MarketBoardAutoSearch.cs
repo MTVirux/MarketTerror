@@ -64,6 +64,11 @@ namespace MarketTerror.Helpers
     private bool forced;
 
     /// <summary>
+    /// Whether the pending auto-search was armed for the board a trip is on its way to.
+    /// </summary>
+    private bool afterTravel;
+
+    /// <summary>
     /// Initializes a new instance of the <see cref="MarketBoardAutoSearch"/> class.
     /// </summary>
     /// <param name="pluginInterface">The Dalamud plugin interface.</param>
@@ -120,6 +125,7 @@ namespace MarketTerror.Helpers
     {
       if (this.Arm(name, id, State.Traveling, FallbackArmMs, onFinished, force))
       {
+        this.afterTravel = true;
         this.log.Debug($"Auto-search armed for \"{name}\"; waiting for travel to finish");
       }
       else
@@ -152,6 +158,27 @@ namespace MarketTerror.Helpers
     /// </summary>
     public void Disarm()
     {
+      this.Finish(false);
+    }
+
+    /// <summary>
+    /// Ends an auto-search that is waiting for a trip to arrive, once the trip has been called off, so
+    /// whoever armed it hears it failed now rather than when it would have timed out.
+    /// </summary>
+    /// <param name="reason">Why the trip was called off, for the log.</param>
+    /// <remarks>
+    /// Lifestream is idle once the trip is called off, which the auto-search reads as the trip being
+    /// over, so one that has moved on to waiting for the board is let go of too. One armed for a board
+    /// that was not travelled to, or already searching, is left alone.
+    /// </remarks>
+    public void CallOffTravel(string reason)
+    {
+      if (!this.afterTravel || this.state is not (State.Traveling or State.WaitingAddon))
+      {
+        return;
+      }
+
+      this.log.Debug($"Auto-search for \"{this.itemName}\" dropped: the trip was called off ({reason})");
       this.Finish(false);
     }
 
@@ -286,6 +313,7 @@ namespace MarketTerror.Helpers
 
       this.onFinished = null;
       this.forced = false;
+      this.afterTravel = false;
       this.state = State.Idle;
       this.itemName = string.Empty;
       this.itemId = 0;

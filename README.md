@@ -14,6 +14,7 @@ Add `buylist` (or `shoppinglist`) to any of those commands to toggle the buy lis
 - Click on market board listings to travel to that world's market board through `/li <world> mb`; a world Lifestream cannot travel to is explained in chat instead (Requires [Lifestream](https://github.com/NightmareXIV/Lifestream?tab=readme-ov-file#installation), 2.6.1.10 or later for North America <-> Europe trips)
     - Quickly teleport to the world where items are listed
     - Toggle the feature on/off in plugin settings
+    - When the game turns a World Visit away because the world is congested, Lifestream's travel there is stopped instead of retried; a buy run skips that world for the rest of the run and marks its listings "World congested"
 
 ## IPC
 

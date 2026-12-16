@@ -120,6 +120,7 @@ namespace MarketTerror
     /// <param name="objectTable">The object table.</param>
     /// <param name="marketBoard">The market board events.</param>
     /// <param name="gameInteropProvider">The game interop provider, used to hear how the Market Board answers listings requests.</param>
+    /// <param name="toastGui">The toast GUI, used to hear the game turn a trip away because its world is congested.</param>
     public MarketTerrorPlugin(
       IDalamudPluginInterface pluginInterface,
       IDataManager dataManager,
@@ -135,7 +136,8 @@ namespace MarketTerror
       IAddonLifecycle addonLifecycle,
       IObjectTable objectTable,
       IMarketBoard marketBoard,
-      IGameInteropProvider gameInteropProvider)
+      IGameInteropProvider gameInteropProvider,
+      IToastGui toastGui)
     {
       this.PluginInterface = pluginInterface;
       this.DataManager = dataManager;
@@ -144,6 +146,7 @@ namespace MarketTerror
       this.ClientState = clientState;
       this.GameGui = gameGui;
       this.ChatGui = chatGui;
+      this.ToastGui = toastGui;
       this.TextureProvider = textureProvider;
       this.Log = log;
       this.ContextMenu = contextMenu;
@@ -376,6 +379,11 @@ namespace MarketTerror
     public IChatGui ChatGui { get; init; }
 
     /// <summary>
+    /// Gets the toast GUI.
+    /// </summary>
+    public IToastGui ToastGui { get; init; }
+
+    /// <summary>
     /// Gets the texture provider.
     /// </summary>
     public ITextureProvider TextureProvider { get; init; }
@@ -543,6 +551,9 @@ namespace MarketTerror
 
         // Dispose clients
         this.FFXIVMTClient.Dispose();
+
+        // Stop following trips before the auto-search they let go of
+        this.LifestreamTravel.Dispose();
 
         // Dispose the auto-search service
         this.AutoSearch.Dispose();

@@ -23,5 +23,11 @@ namespace MarketTerror.Models.ShoppingList
 
     /// <summary>Nothing was bought.</summary>
     Failed,
+
+    /// <summary>
+    /// Nothing was bought, because the listing's world is congested and the game would not let the
+    /// character travel there. Only a listing ends this way; a row with such listings reads as failed.
+    /// </summary>
+    WorldCongested,
   }
 }

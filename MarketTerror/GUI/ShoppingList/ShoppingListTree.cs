@@ -497,7 +497,7 @@ namespace MarketTerror.GUI.ShoppingList
       var reasons = reason.Length > 0
         ? new[] { reason }
         : listings
-          .Where(l => l.Outcome == BuyOutcome.Failed && l.FailReason.Length > 0)
+          .Where(l => (l.Outcome is BuyOutcome.Failed or BuyOutcome.WorldCongested) && l.FailReason.Length > 0)
           .GroupBy(l => l.FailReason, StringComparer.Ordinal)
           .Select(g => g.Count() == 1 ? g.Key : $"{g.Count()} listings: {g.Key}")
           .ToArray();
@@ -1492,7 +1492,7 @@ namespace MarketTerror.GUI.ShoppingList
     {
       var price = ListingPrice(listing);
       var bargain = listing.Paid.HasValue && listing.Paid.Value < listing.Price;
-      var dim = listing.Gone || listing.Outcome == BuyOutcome.Failed;
+      var dim = listing.Gone || (listing.Outcome is BuyOutcome.Failed or BuyOutcome.WorldCongested);
       var gil = dim ? this.theme.TextDim : bargain ? this.theme.BuyBargain : this.theme.GilText;
 
       ImGui.TableNextRow();
@@ -1588,6 +1588,7 @@ namespace MarketTerror.GUI.ShoppingList
         BuyOutcome.Bought => ("Bought", this.theme.BuySuccess),
         BuyOutcome.BoughtCheaper => ("Bought cheaper", this.theme.BuyBargain),
         BuyOutcome.Failed => ("Not bought", this.theme.BuyFailed),
+        BuyOutcome.WorldCongested => ("World congested", this.theme.BuyFailed),
         _ => listing.Gone ? ("Gone", this.theme.TextDim) : (string.Empty, this.theme.TextDim),
       };
     }
@@ -1815,7 +1816,7 @@ namespace MarketTerror.GUI.ShoppingList
         BuyOutcome.BoughtCheaper => this.theme.BuyBargain,
 
         // A row that only partly bought still wants looking at, so it reads like one that did not.
-        BuyOutcome.Failed or BuyOutcome.PartlyBought => this.theme.BuyFailed,
+        BuyOutcome.Failed or BuyOutcome.PartlyBought or BuyOutcome.WorldCongested => this.theme.BuyFailed,
         _ => listed ? this.theme.Text : this.theme.TextDim,
       };
     }

@@ -9,7 +9,7 @@ namespace MarketTerror.Models.ShoppingList
   /// </summary>
   public sealed class BuyResult
   {
-    private BuyResult(bool success, bool unconfirmed, double unitPrice, long quantity, bool hq, string reason, bool stale = false, bool throttled = false)
+    private BuyResult(bool success, bool unconfirmed, double unitPrice, long quantity, bool hq, string reason, bool stale = false, bool throttled = false, bool congested = false)
     {
       this.Success = success;
       this.Unconfirmed = unconfirmed;
@@ -19,6 +19,7 @@ namespace MarketTerror.Models.ShoppingList
       this.Reason = reason;
       this.Stale = stale;
       this.Throttled = throttled;
+      this.Congested = congested;
     }
 
     /// <summary>Gets a value indicating whether the item was bought.</summary>
@@ -59,6 +60,12 @@ namespace MarketTerror.Models.ShoppingList
     public bool Throttled { get; }
 
     /// <summary>
+    /// Gets a value indicating whether the listing was never got to because the game would not let the
+    /// character travel to its world, which is congested.
+    /// </summary>
+    public bool Congested { get; }
+
+    /// <summary>
     /// Builds the result of a purchase that went through.
     /// </summary>
     /// <param name="unitPrice">The per-unit price that was paid.</param>
@@ -97,5 +104,13 @@ namespace MarketTerror.Models.ShoppingList
     /// <param name="reason">What the board did, phrased to be printed in chat.</param>
     /// <returns>The result.</returns>
     public static BuyResult ListingsWithheld(string reason) => new BuyResult(false, false, 0, 0, false, reason, throttled: true);
+
+    /// <summary>
+    /// Builds the result of a purchase that never started because the listing's world is congested, so
+    /// the game would not let the character travel there.
+    /// </summary>
+    /// <param name="world">The congested world.</param>
+    /// <returns>The result.</returns>
+    public static BuyResult WorldCongested(string world) => new BuyResult(false, false, 0, 0, false, $"{world} is congested, so the run skipped it", congested: true);
   }
 }

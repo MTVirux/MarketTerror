@@ -72,6 +72,10 @@ The batch is one buy run, so it is bought in travel order: the current world fir
 its data centre, then the rest of the region, then other regions with Oceania last. Listings the
 character cannot reach fail on their own; the request fails only when none are left.
 
+When the game will not let the character visit a world because it is congested, that world is
+skipped for the rest of the run: each of its listings fails with `Cerberus is congested, so the run
+skipped it`, and the run moves on to the next world.
+
 ### BuyItems
 
 "Buy every listing of these items in this scope at or under `maxUnitPrice`, spending at most

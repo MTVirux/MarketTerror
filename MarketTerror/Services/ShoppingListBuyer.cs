@@ -20,7 +20,9 @@ namespace MarketTerror.Services
   /// data centre, then the rest of the region, then anywhere else with Oceania last - and listings on
   /// the same world, and worlds on the same data centre, are kept together so each is only travelled
   /// to once. An entry's listings are spread through that order along with everyone else's, since
-  /// the entry itself is never somewhere: only its listings are.
+  /// the entry itself is never somewhere: only its listings are. A world the game will not let the
+  /// character travel to because it is congested is skipped, with every listing on it, for the rest
+  /// of the run.
   /// </remarks>
   public sealed class ShoppingListBuyer : IDisposable
   {
@@ -56,6 +58,12 @@ namespace MarketTerror.Services
     /// row clicked turned out to be a different listing.
     /// </summary>
     private readonly Dictionary<ResolvedListing, long> boughtStacks = new Dictionary<ResolvedListing, long>();
+
+    /// <summary>
+    /// The worlds the game would not let the run travel to because they are congested, which the run
+    /// does not try again.
+    /// </summary>
+    private readonly HashSet<string> congestedWorlds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
     private string boardWorld = string.Empty;
 
@@ -136,6 +144,7 @@ namespace MarketTerror.Services
         this.plugin.AutoSearch);
 
       this.plugin.Framework.Update += this.OnFrameworkUpdate;
+      this.plugin.LifestreamTravel.WorldCongested += this.OnWorldCongested;
     }
 
     /// <summary>
@@ -189,6 +198,11 @@ namespace MarketTerror.Services
     /// Gets the resolved listing being bought right now, or null when no run is going.
     /// </summary>
     public ResolvedListing? CurrentListing { get; private set; }
+
+    /// <summary>
+    /// Gets the worlds the run is skipping because the game would not let it travel there for congestion.
+    /// </summary>
+    public IReadOnlyCollection<string> CongestedWorlds => this.congestedWorlds;
 
     private MarketBoardThrottle Throttle => this.plugin.MarketBoardThrottle;
 
@@ -390,11 +404,13 @@ namespace MarketTerror.Services
       }
 
       this.plugin.Framework.Update -= this.OnFrameworkUpdate;
+      this.plugin.LifestreamTravel.WorldCongested -= this.OnWorldCongested;
       this.queue.Clear();
       this.waitingOnThrottle = false;
       this.outstanding.Clear();
       this.planned.Clear();
       this.boughtStacks.Clear();
+      this.congestedWorlds.Clear();
       this.purchase.Dispose();
       this.refresh.Dispose();
       this.isDisposed = true;
@@ -464,6 +480,9 @@ namespace MarketTerror.Services
       this.outstanding.Clear();
       this.planned.Clear();
       this.boughtStacks.Clear();
+
+      // A world that was congested last run may not be any more, so every run tries it once.
+      this.congestedWorlds.Clear();
 
       foreach (var job in this.Order(jobs))
       {
@@ -545,11 +564,12 @@ namespace MarketTerror.Services
 
     private void StartNext()
     {
-      // A listing that could take the run over its spend cap is skipped without travelling for it. The
-      // skips are settled in a loop, since going through Report would recurse once for every one of them.
-      while (this.queue.Count > 0 && this.BreaksSpendCap(this.queue.Peek()))
+      // A listing on a congested world, or that could take the run over its spend cap, is skipped without
+      // travelling for it. The skips are settled in a loop, since going through Report would recurse once
+      // for every one of them.
+      while (this.queue.Count > 0 && this.Skip(this.queue.Peek()) is { } skipped)
       {
-        this.Settle(this.queue.Peek(), BuyResult.Failed($"skipped so the run stays under its spend cap of {Gil(this.SpendCap)} gil"));
+        this.Settle(this.queue.Peek(), skipped);
       }
 
       if (this.TryRefreshBoardItem())
@@ -581,6 +601,7 @@ namespace MarketTerror.Services
         this.outstanding.Clear();
         this.planned.Clear();
         this.boughtStacks.Clear();
+        this.congestedWorlds.Clear();
 
         if (wasRunning)
         {
@@ -732,6 +753,49 @@ namespace MarketTerror.Services
     }
 
     /// <summary>
+    /// Works out whether a listing is to be skipped without travelling for it.
+    /// </summary>
+    /// <param name="job">The listing about to be bought.</param>
+    /// <returns>How the skipped listing ends, or null when it is to be bought.</returns>
+    private BuyResult? Skip(BuyJob job)
+    {
+      if (this.congestedWorlds.Contains(job.World))
+      {
+        return BuyResult.WorldCongested(job.World);
+      }
+
+      if (this.BreaksSpendCap(job))
+      {
+        return BuyResult.Failed($"skipped so the run stays under its spend cap of {Gil(this.SpendCap)} gil");
+      }
+
+      return null;
+    }
+
+    /// <summary>
+    /// Takes a world the game would not let the run travel to off the rest of the run.
+    /// </summary>
+    /// <param name="world">The congested world.</param>
+    /// <remarks>
+    /// Raised before the listing the trip was for hears its listings never opened, so that listing is
+    /// put down to the congestion as well, and the rest of the world's listings are skipped as the run
+    /// comes to them.
+    /// </remarks>
+    private void OnWorldCongested(string world)
+    {
+      if (!this.IsRunning || !this.congestedWorlds.Add(world))
+      {
+        return;
+      }
+
+      var left = this.queue.Count(job => string.Equals(job.World, world, StringComparison.OrdinalIgnoreCase));
+      var listings = left == 1 ? "1 listing" : $"{left} listings";
+
+      this.plugin.Log.Information($"Skipping {world} for the rest of the buy run: it is congested, with {listings} left on it");
+      this.plugin.ChatGui.Print($"Skipping {world} for the rest of this buy run: it is congested, so {listings} there will not be bought.");
+    }
+
+    /// <summary>
     /// Checks whether buying a listing could take the run over its spend cap.
     /// </summary>
     /// <param name="job">The listing about to be bought.</param>
@@ -796,6 +860,13 @@ namespace MarketTerror.Services
 
     private void OnSearchFinished(BuyJob job, bool opened)
     {
+      if (!opened && this.congestedWorlds.Contains(job.World))
+      {
+        // The trip was called off because the game would not let the character travel there.
+        this.Report(job, BuyResult.WorldCongested(job.World));
+        return;
+      }
+
       if (!opened)
       {
         // A click the board turned away never opened anything, but the listing has not been tried.
@@ -880,7 +951,7 @@ namespace MarketTerror.Services
     {
       var outcome = result.Success
         ? (result.UnitPrice < job.Price ? BuyOutcome.BoughtCheaper : BuyOutcome.Bought)
-        : BuyOutcome.Failed;
+        : result.Congested ? BuyOutcome.WorldCongested : BuyOutcome.Failed;
 
       this.boughtOnBoard |= result.Success;
 

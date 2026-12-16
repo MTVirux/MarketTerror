@@ -877,16 +877,32 @@ namespace MarketTerror.GUI.ShoppingList
         return;
       }
 
-      // A board that is turning requests away holds the run up, so say how long for.
+      // A board that is turning requests away holds the run up, so say how long for, and a trip that is
+      // being called off holds it up until Lifestream lets go of it.
       var throttle = this.Plugin.MarketBoardThrottle;
       var wait = throttle.NextRequestTick - Environment.TickCount64;
-      var status = throttle.Refusals > 0 && wait > 0
-        ? $"Buying {buyer.CurrentItemName}... the Market Board said to wait, asking again in {Math.Ceiling(wait / 1000.0)}s."
-        : $"Buying {buyer.CurrentItemName}...";
+      var callingOff = this.Plugin.LifestreamTravel.CallingOffWorld;
+      var status = callingOff.Length > 0
+        ? $"Buying {buyer.CurrentItemName}... {callingOff} is congested, stopping the trip there."
+        : throttle.Refusals > 0 && wait > 0
+          ? $"Buying {buyer.CurrentItemName}... the Market Board said to wait, asking again in {Math.Ceiling(wait / 1000.0)}s."
+          : $"Buying {buyer.CurrentItemName}...";
 
       ImGui.PushStyleColor(ImGuiCol.Text, this.theme.TextDim);
       ImGui.TextWrapped(status);
       ImGui.PopStyleColor();
+
+      var congested = buyer.CongestedWorlds;
+
+      if (congested.Count > 0)
+      {
+        var worlds = string.Join(", ", congested.Order(StringComparer.OrdinalIgnoreCase));
+
+        ImGui.PushStyleColor(ImGuiCol.Text, this.theme.BuyFailed);
+        ImGui.TextWrapped($"Skipping {worlds}, which {(congested.Count == 1 ? "is" : "are")} congested.");
+        ImGui.PopStyleColor();
+        Utilities.HoverTooltip("The game would not let the character travel there because the World is congested,\nso this run buys nothing more there. The next run tries it again.");
+      }
 
       var cancelWidth = ImGui.CalcTextSize("Cancel").X + (ImGui.GetStyle().FramePadding.X * 2);
       var barWidth = ImGui.GetContentRegionAvail().X - cancelWidth - ImGui.GetStyle().ItemSpacing.X;
