@@ -81,9 +81,9 @@ jobs:
         run: |
           git config --global user.name "Actions User"
           git config --global user.email "actions@github.com"
-          git fetch origin develop
-          git branch -f develop $env:SHA
-          git checkout develop
+          git fetch origin main
+          git branch -f main $env:SHA
+          git checkout main
           git add repo.json
           git commit -m "[CI] Updating repo.json for $env:TAG" || true
-          git push origin develop
+          git push origin main
