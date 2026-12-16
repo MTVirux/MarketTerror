@@ -51,6 +51,7 @@ namespace MarketTerror.Helpers
     private readonly IGameGui gameGui;
     private readonly IMarketBoard marketBoard;
     private readonly IPluginLog log;
+    private readonly MarketBoardThrottle throttle;
     private readonly Func<bool> includesSalesTax;
 
     /// <summary>
@@ -67,6 +68,7 @@ namespace MarketTerror.Helpers
     private int warningPrompts;
     private long deadlineTick;
     private long startTick;
+    private long requestTick;
     private long lastOfferingsTick;
     private long confirmedTick;
     private long serverPurchaseTick;
@@ -82,13 +84,15 @@ namespace MarketTerror.Helpers
     /// <param name="gameGui">The game GUI.</param>
     /// <param name="marketBoard">The market board events the game raises as it receives listings.</param>
     /// <param name="log">The plugin log.</param>
+    /// <param name="throttle">The throttle that hears whether the board answered the request for the listings.</param>
     /// <param name="includesSalesTax">Returns whether saved prices have the gil sales tax folded in.</param>
-    public MarketBoardPurchase(IFramework framework, IGameGui gameGui, IMarketBoard marketBoard, IPluginLog log, Func<bool> includesSalesTax)
+    public MarketBoardPurchase(IFramework framework, IGameGui gameGui, IMarketBoard marketBoard, IPluginLog log, MarketBoardThrottle throttle, Func<bool> includesSalesTax)
     {
       this.framework = framework ?? throw new ArgumentNullException(nameof(framework));
       this.gameGui = gameGui ?? throw new ArgumentNullException(nameof(gameGui));
       this.marketBoard = marketBoard ?? throw new ArgumentNullException(nameof(marketBoard));
       this.log = log ?? throw new ArgumentNullException(nameof(log));
+      this.throttle = throttle ?? throw new ArgumentNullException(nameof(throttle));
       this.includesSalesTax = includesSalesTax ?? throw new ArgumentNullException(nameof(includesSalesTax));
 
       this.framework.Update += this.OnFrameworkUpdate;
@@ -121,7 +125,7 @@ namespace MarketTerror.Helpers
     /// <param name="finished">Called once with how the attempt ended.</param>
     /// <param name="reusingListings">
     /// True when the listings window was left up by the last purchase rather than opened for this one,
-    /// so only what the board sends after this point may be bought off.
+    /// so the listings it already shows are bought off, less the ones bought already.
     /// </param>
     public void Start(BuyRequest buyRequest, Action<BuyResult> finished, bool reusingListings = false)
     {
@@ -146,6 +150,14 @@ namespace MarketTerror.Helpers
       this.reusedListings = reusingListings;
       this.startTick = Environment.TickCount64;
       this.deadlineTick = this.startTick + (reusingListings ? ReusedListingsTimeoutMs : ListingsTimeoutMs);
+
+      // Fresh listings are the answer to the click that opened them, so nothing the board sent before
+      // that click can be bought off. Without a click on record, a page from just before the window
+      // opened still counts as this buy's.
+      var asked = this.throttle.LastRequestTick;
+      this.requestTick = reusingListings
+        ? this.startTick
+        : (asked == MarketBoardThrottle.Never ? this.startTick - EarlyArrivalMs : asked);
       this.answeredPrompt = string.Empty;
       this.warningPrompts = 0;
       this.targetListingId = 0;
@@ -285,6 +297,16 @@ namespace MarketTerror.Helpers
 
       try
       {
+        if (this.state == State.WaitingListings && !this.reusedListings
+          && Interlocked.Read(ref this.lastOfferingsTick) < this.requestTick
+          && this.throttle.AnswerSince(this.requestTick) == ListingsAnswer.Refused)
+        {
+          // Nothing will come of waiting: the board turned the request away and sends no listings for it.
+          this.log.Debug($"The Market Board refused to send the listings of \"{this.request!.ItemName}\"");
+          this.Finish(BuyResult.ListingsWithheld("the Market Board said to wait and try again instead of sending its listings"));
+          return;
+        }
+
         if (Environment.TickCount64 > this.deadlineTick)
         {
           if (this.state == State.WaitingListings && this.reusedListings)
@@ -310,7 +332,26 @@ namespace MarketTerror.Helpers
           }
 
           this.LogListingsTimeout();
-          this.Finish(BuyResult.Failed(Interlocked.Read(ref this.lastOfferingsTick) < this.startTick - EarlyArrivalMs
+
+          var sentNothing = Interlocked.Read(ref this.lastOfferingsTick) < this.requestTick;
+
+          // A request the board never answered at all is held back like a refusal, and tried again
+          // rather than counted against the listing, which has not been tried.
+          if (sentNothing && this.throttle.HearsAnswers && this.throttle.AnswerSince(this.requestTick) == ListingsAnswer.None)
+          {
+            this.throttle.NoteUnanswered(Environment.TickCount64);
+            this.Finish(BuyResult.ListingsWithheld("the Market Board never answered the request for its listings"));
+            return;
+          }
+
+          if (sentNothing && !this.throttle.HearsAnswers)
+          {
+            // Without hearing the board's answers a refusal looks the same as an empty board, so the
+            // next request is held back in case it was one.
+            this.throttle.NoteUnanswered(Environment.TickCount64);
+          }
+
+          this.Finish(BuyResult.Failed(sentNothing
             ? "the board never sent its listings for this item, so there was nothing to buy off"
             : "the board's listings were still coming in when the buy gave up waiting for them"));
 
@@ -410,7 +451,7 @@ namespace MarketTerror.Helpers
         return now - this.startTick >= ReusedSettleMs && now - arrived >= ListingsSettleMs;
       }
 
-      return arrived >= this.startTick - EarlyArrivalMs && now - arrived >= ListingsSettleMs;
+      return arrived >= this.requestTick && now - arrived >= ListingsSettleMs;
     }
 
     private unsafe void TrySelectListing()
@@ -478,9 +519,10 @@ namespace MarketTerror.Helpers
       {
         this.log.Debug($"None of the {proxy->ListingCount} listings on the board are \"{buy.ItemName}\" x{buy.Quantity} {(buy.Hq ? "HQ" : "NQ")} at {buy.MaxUnitPrice:F0} or less per unit");
 
-        // The window may just be showing a list the game never refreshed, so say so rather than
-        // give up: the caller opens the listings again and the search is done over.
-        this.Finish(this.reusedListings ? BuyResult.StaleListings() : BuyResult.Failed(this.DescribeCheapest(proxy, withTax)));
+        // These are the listings the board sent for this item, less the ones this run has bought off
+        // them, so a listing that is not among them is not on the board. Asking for them again would
+        // only bring the same list back, and each ask counts against the board's throttle.
+        this.Finish(BuyResult.Failed(this.DescribeCheapest(proxy, withTax)));
         return;
       }
 

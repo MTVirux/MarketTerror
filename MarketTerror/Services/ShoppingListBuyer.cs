@@ -24,6 +24,13 @@ namespace MarketTerror.Services
   /// </remarks>
   public sealed class ShoppingListBuyer : IDisposable
   {
+    /// <summary>
+    /// How many times in a row a listing's listings may be asked for and withheld before the run stops,
+    /// since every listing left needs the board to send its listings too. With the throttle doubling its
+    /// wait after every refusal, this gives the board a couple of minutes to come round.
+    /// </summary>
+    private const int MaxListingsAttempts = 6;
+
     private readonly MarketTerrorPlugin plugin;
 
     private readonly MarketBoardPurchase purchase;
@@ -71,6 +78,22 @@ namespace MarketTerror.Services
     private bool listingsWentStale;
 
     /// <summary>
+    /// How many times in a row the listing in flight has had its listings withheld.
+    /// </summary>
+    private int listingsAttempts;
+
+    /// <summary>
+    /// Whether the run is holding off until the board's throttle lets it ask for listings again.
+    /// </summary>
+    private bool waitingOnThrottle;
+
+    /// <summary>
+    /// When the run last set out to open a listing's listings, so a refusal is only put down to a
+    /// click that attempt made.
+    /// </summary>
+    private long attemptTick;
+
+    /// <summary>
     /// Whether the run's prices have the gil sales tax folded in, which is what the board is checked against.
     /// </summary>
     private bool withSalesTax;
@@ -101,6 +124,7 @@ namespace MarketTerror.Services
         this.plugin.GameGui,
         this.plugin.MarketBoard,
         this.plugin.Log,
+        this.plugin.MarketBoardThrottle,
         () => this.withSalesTax);
 
       this.refresh = new MarketBoardRefresh(
@@ -108,7 +132,10 @@ namespace MarketTerror.Services
         this.plugin.GameGui,
         this.plugin.MarketBoard,
         this.plugin.Log,
+        this.plugin.MarketBoardThrottle,
         this.plugin.AutoSearch);
+
+      this.plugin.Framework.Update += this.OnFrameworkUpdate;
     }
 
     /// <summary>
@@ -162,6 +189,8 @@ namespace MarketTerror.Services
     /// Gets the resolved listing being bought right now, or null when no run is going.
     /// </summary>
     public ResolvedListing? CurrentListing { get; private set; }
+
+    private MarketBoardThrottle Throttle => this.plugin.MarketBoardThrottle;
 
     /// <summary>
     /// Checks whether a run has still to get to a resolved listing.
@@ -339,6 +368,7 @@ namespace MarketTerror.Services
       }
 
       this.queue.Clear();
+      this.waitingOnThrottle = false;
       this.plugin.AutoSearch.Disarm();
       this.refresh.Cancel();
       this.purchase.Cancel();
@@ -359,7 +389,9 @@ namespace MarketTerror.Services
         return;
       }
 
+      this.plugin.Framework.Update -= this.OnFrameworkUpdate;
       this.queue.Clear();
+      this.waitingOnThrottle = false;
       this.outstanding.Clear();
       this.planned.Clear();
       this.boughtStacks.Clear();
@@ -449,6 +481,8 @@ namespace MarketTerror.Services
       this.SpendCap = spendCap;
       this.withSalesTax = forceSalesTax || !this.plugin.Config.NoGilSalesTax;
       this.stopReason = string.Empty;
+      this.listingsAttempts = 0;
+      this.waitingOnThrottle = false;
       this.ForgetBoardItem();
 
       this.StartNext();
@@ -538,6 +572,7 @@ namespace MarketTerror.Services
         var reason = this.stopReason;
 
         this.purchase.CloseBoard();
+        this.waitingOnThrottle = false;
         this.IsRunning = false;
         this.CurrentItemName = string.Empty;
         this.CurrentEntry = null;
@@ -556,8 +591,9 @@ namespace MarketTerror.Services
       }
 
       var job = this.queue.Peek();
+      var sameBoard = string.Equals(this.boardWorld, job.World, StringComparison.OrdinalIgnoreCase);
 
-      if (this.boardWorld.Length > 0 && !string.Equals(this.boardWorld, job.World, StringComparison.OrdinalIgnoreCase))
+      if (this.boardWorld.Length > 0 && !sameBoard)
       {
         this.purchase.CloseBoard();
       }
@@ -566,12 +602,21 @@ namespace MarketTerror.Services
       this.CurrentEntry = job.Entry;
       this.CurrentListing = job.Listing;
 
-      var sameBoardItem = this.boardItemId == job.Entry.SourceItem.RowId
-        && string.Equals(this.boardWorld, job.World, StringComparison.OrdinalIgnoreCase);
+      var sameBoardItem = sameBoard && this.boardItemId == job.Entry.SourceItem.RowId;
 
       // Another listing of the same item, and the last purchase left the listings up: buy straight
-      // off them. The buy only takes a listing the board has sent since, so nothing stale is bought.
-      this.reusingListings = sameBoardItem && !this.listingsWentStale && this.purchase.IsListingsWindowOpen;
+      // off them, less what this run has already bought off them. The listings stay open for as long
+      // as the item has listings left to buy on this world.
+      var reuse = sameBoardItem && !this.listingsWentStale && this.purchase.IsListingsWindowOpen;
+
+      // Anything else asks the server for listings. On the board that is already open, the run holds
+      // off until the board's throttle allows, so whatever it is showing stays up in the meantime.
+      if (!reuse && sameBoard && this.WaitForThrottle($"asking for the listings of {job.Entry.SourceItem.Name.ExtractText()}"))
+      {
+        return;
+      }
+
+      this.reusingListings = reuse;
       this.listingsWentStale = false;
 
       if (this.reusingListings)
@@ -580,8 +625,10 @@ namespace MarketTerror.Services
         return;
       }
 
-      // Same item, but the listings have gone: they only have to be opened again rather than
-      // searched for from scratch.
+      this.attemptTick = Environment.TickCount64;
+
+      // Same item, but the listings have gone or have to come from the server again: they only
+      // have to be opened again rather than searched for from scratch.
       if (sameBoardItem
         && this.plugin.MarketBoardContext.TryReopenListingsForBuy(job.World, job.Entry.SourceItem, opened => this.OnSearchFinished(job, opened)))
       {
@@ -620,12 +667,68 @@ namespace MarketTerror.Services
         }
       }
 
+      // Only there for the uploaders, so it is not worth adding to the load on a board that is
+      // already turning requests away.
+      if (this.Throttle.Refusals > 0)
+      {
+        this.plugin.Log.Debug($"Not refreshing the listings of \"{this.boardItemName}\": the Market Board is refusing requests");
+        this.boughtOnBoard = false;
+        return false;
+      }
+
+      if (this.WaitForThrottle($"refreshing the listings of {this.boardItemName}"))
+      {
+        return true;
+      }
+
       var name = this.boardItemName;
       var id = this.boardItemId;
 
       this.boughtOnBoard = false;
       this.refresh.Start(name, id, this.Continue);
       return true;
+    }
+
+    /// <summary>
+    /// Holds the run off until the board's throttle allows another request, when it does not yet.
+    /// </summary>
+    /// <param name="before">What the run is about to do, for the log.</param>
+    /// <returns>True when the run is waiting, and goes on through <see cref="StartNext"/> once the throttle allows.</returns>
+    private bool WaitForThrottle(string before)
+    {
+      var now = Environment.TickCount64;
+
+      if (this.Throttle.CanRequest(now))
+      {
+        return false;
+      }
+
+      if (!this.waitingOnThrottle)
+      {
+        this.waitingOnThrottle = true;
+        this.plugin.Log.Debug($"Waiting {(this.Throttle.NextRequestTick - now) / 1000.0:F1}s for the Market Board's throttle before {before}");
+      }
+
+      return true;
+    }
+
+    /// <summary>
+    /// Goes on with a run that was waiting for the board's throttle, once it allows another request.
+    /// </summary>
+    /// <param name="framework">The framework.</param>
+    private void OnFrameworkUpdate(Dalamud.Plugin.Services.IFramework framework)
+    {
+      if (!this.waitingOnThrottle || !this.Throttle.CanRequest(Environment.TickCount64))
+      {
+        return;
+      }
+
+      this.waitingOnThrottle = false;
+
+      if (this.IsRunning)
+      {
+        this.Continue();
+      }
     }
 
     /// <summary>
@@ -695,7 +798,15 @@ namespace MarketTerror.Services
     {
       if (!opened)
       {
-        this.Report(job, BuyResult.Failed($"the Market Board never opened its listings on {job.World}"));
+        // A click the board turned away never opened anything, but the listing has not been tried.
+        var clicked = this.Throttle.LastRequestTick;
+        var refused = clicked >= this.attemptTick && this.Throttle.AnswerSince(clicked) == ListingsAnswer.Refused;
+
+        var result = refused
+          ? BuyResult.ListingsWithheld("the Market Board said to wait and try again instead of opening its listings")
+          : BuyResult.Failed($"the Market Board never opened its listings on {job.World}");
+
+        this.Report(job, result);
         return;
       }
 
@@ -711,7 +822,8 @@ namespace MarketTerror.Services
 
     private void Report(BuyJob job, BuyResult result)
     {
-      // The board kept its window up but not its listings, so this job has not been tried yet.
+      // The listings the last purchase left up have gone, so this job has not been tried yet. It asks
+      // for them once more, and that answer settles it one way or the other.
       if (result.Stale)
       {
         this.listingsWentStale = true;
@@ -719,7 +831,42 @@ namespace MarketTerror.Services
         return;
       }
 
+      if (result.Throttled)
+      {
+        this.RetryListings(job, result.Reason);
+        return;
+      }
+
       this.Settle(job, result);
+      this.Continue();
+    }
+
+    /// <summary>
+    /// Asks for a listing's listings again once the board's throttle allows, or stops the run when the
+    /// board has kept them back too many times in a row.
+    /// </summary>
+    /// <param name="job">The listing whose listings were withheld.</param>
+    /// <param name="reason">What the board did.</param>
+    private void RetryListings(BuyJob job, string reason)
+    {
+      this.listingsAttempts++;
+
+      if (this.listingsAttempts >= MaxListingsAttempts)
+      {
+        // Every listing left needs listings off the board too, so going on would only keep asking.
+        this.plugin.Log.Warning($"Stopped buying after {this.listingsAttempts} tries at the listings of \"{job.Entry.SourceItem.Name.ExtractText()}\" on {job.World}: {reason}");
+        this.plugin.ChatGui.Print($"Stopped buying: the Market Board on {job.World} would not send its listings after {this.listingsAttempts} tries ({reason}).");
+        this.stopReason = $"the Market Board on {job.World} would not send its listings: {reason}";
+        this.queue.Clear();
+        this.Continue();
+        return;
+      }
+
+      var wait = Math.Max(0, this.Throttle.NextRequestTick - Environment.TickCount64) / 1000.0;
+      this.plugin.Log.Debug($"The listings of \"{job.Entry.SourceItem.Name.ExtractText()}\" on {job.World} were withheld ({reason}); asking again in {wait:F1}s, try {this.listingsAttempts + 1} of {MaxListingsAttempts}");
+
+      // Whatever the window shows is not this item's listings, so they are asked for again rather than bought off.
+      this.listingsWentStale = true;
       this.Continue();
     }
 
@@ -766,6 +913,7 @@ namespace MarketTerror.Services
         this.queue.Dequeue();
       }
 
+      this.listingsAttempts = 0;
       this.Done++;
       this.reporting = true;
 

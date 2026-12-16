@@ -203,6 +203,11 @@ the last 100 finished requests.
   are what was actually bought. An `Unconfirmed` listing carries the price and total it would have
   cost, which are counted in `spent`. Listings the run never got to are marked failed with
   `the run stopped before this listing was tried`.
+- Requests to the Market Board are spaced out to keep to its throttle. When the board refuses to send
+  listings ("Please wait and try again"), the run waits and asks again, 5 seconds after the first
+  refusal and twice as long after each one in a row, up to a minute. After 6 refusals in a row for
+  one listing the request stops and ends `Failed`, with an error such as
+  `the Market Board on Cerberus would not send its listings: ...`.
 
 ## Examples
 

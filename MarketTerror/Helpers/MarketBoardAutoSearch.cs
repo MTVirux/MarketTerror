@@ -40,6 +40,7 @@ namespace MarketTerror.Helpers
     private readonly IGameGui gameGui;
     private readonly IAddonLifecycle addonLifecycle;
     private readonly IPluginLog log;
+    private readonly MarketBoardThrottle throttle;
     private readonly Func<bool> isEnabled;
     private readonly Func<bool> isOpenResultEnabled;
     private readonly ICallGateSubscriber<bool> lifestreamIsBusy;
@@ -53,6 +54,9 @@ namespace MarketTerror.Helpers
     private long resultWindowDeadlineTick;
     private long resultCloseDeadlineTick;
     private long addonSettleTick;
+    private long requestTick;
+    private bool waitingOnThrottle;
+    private bool throttleWaitLogged;
     private bool addonSeen;
     private bool resultsLogged;
     private bool keepResults;
@@ -67,6 +71,7 @@ namespace MarketTerror.Helpers
     /// <param name="gameGui">The game GUI.</param>
     /// <param name="addonLifecycle">The addon lifecycle.</param>
     /// <param name="log">The plugin log.</param>
+    /// <param name="throttle">The throttle the result click, which asks the board for the listings, waits on.</param>
     /// <param name="isEnabled">Returns whether the auto-search feature is currently enabled.</param>
     /// <param name="isOpenResultEnabled">Returns whether the matching result should be opened once the search returns.</param>
     public MarketBoardAutoSearch(
@@ -75,6 +80,7 @@ namespace MarketTerror.Helpers
       IGameGui gameGui,
       IAddonLifecycle addonLifecycle,
       IPluginLog log,
+      MarketBoardThrottle throttle,
       Func<bool> isEnabled,
       Func<bool> isOpenResultEnabled)
     {
@@ -83,6 +89,7 @@ namespace MarketTerror.Helpers
       this.gameGui = gameGui ?? throw new ArgumentNullException(nameof(gameGui));
       this.addonLifecycle = addonLifecycle ?? throw new ArgumentNullException(nameof(addonLifecycle));
       this.log = log ?? throw new ArgumentNullException(nameof(log));
+      this.throttle = throttle ?? throw new ArgumentNullException(nameof(throttle));
       this.isEnabled = isEnabled ?? throw new ArgumentNullException(nameof(isEnabled));
       this.isOpenResultEnabled = isOpenResultEnabled ?? throw new ArgumentNullException(nameof(isOpenResultEnabled));
 
@@ -171,21 +178,23 @@ namespace MarketTerror.Helpers
       this.itemId = id;
       this.onFinished = onFinished;
       this.forced = force;
+      this.fallbackDeadlineTick = Environment.TickCount64 + LocalBoardArmMs;
       this.BeginSearch(addon);
     }
 
     /// <summary>
-    /// Opens an item's listings again off the search results the board is already holding, instead of
-    /// searching for it a second time.
+    /// Asks the board for an item's listings again off the search results it is already holding,
+    /// instead of searching for it a second time.
     /// </summary>
     /// <param name="name">The item name the board was last searched for.</param>
     /// <param name="id">The row ID of the item, used to pick the matching result.</param>
     /// <param name="onFinished">Called exactly once with true when the item's listings were opened, false otherwise.</param>
     /// <returns>True when the results were reused, false when the board cannot serve them and has to be searched.</returns>
     /// <remarks>
-    /// Buying closes the listings window, so another listing of the same item needs them open again -
-    /// but the result row is still there, and clicking it is what asks the board for the listings.
-    /// A search that no longer has the row falls back to running the search again.
+    /// Only for when the listings have to come from the server again: the listings window has gone,
+    /// the board refused to send them, or they are wanted fresh after buying. The window is closed
+    /// first and the result row clicked once the throttle allows, since clicking it is what asks the
+    /// board for the listings. A search that no longer has the row falls back to running the search again.
     /// </remarks>
     public bool TryOpenKeptResult(string name, uint id, Action<bool>? onFinished = null)
     {
@@ -203,6 +212,7 @@ namespace MarketTerror.Helpers
       this.onFinished = onFinished;
       this.forced = true;
       this.keepResults = true;
+      this.fallbackDeadlineTick = Environment.TickCount64 + LocalBoardArmMs;
       this.BeginSearch(addon);
       return true;
     }
@@ -283,6 +293,8 @@ namespace MarketTerror.Helpers
       this.addonSettleTick = 0;
       this.resultsLogged = false;
       this.keepResults = false;
+      this.waitingOnThrottle = false;
+      this.throttleWaitLogged = false;
 
       if (callback == null)
       {
@@ -351,6 +363,11 @@ namespace MarketTerror.Helpers
         {
           this.Finish(false);
         }
+        else if (this.waitingOnThrottle)
+        {
+          // The row is there and only the board's throttle is holding the click back, so there is
+          // nothing to time out on: the click goes out as soon as the board will take it.
+        }
         else if (now > this.resultsDeadlineTick)
         {
           if (this.keepResults)
@@ -376,6 +393,11 @@ namespace MarketTerror.Helpers
         {
           this.log.Debug($"The Market Board listings for \"{this.itemName}\" are open");
           this.Finish(true);
+        }
+        else if (this.throttle.AnswerSince(this.requestTick) == ListingsAnswer.Refused)
+        {
+          this.log.Debug($"The Market Board refused to send the listings for \"{this.itemName}\"");
+          this.Finish(false);
         }
         else if (now > this.resultWindowDeadlineTick)
         {
@@ -647,6 +669,9 @@ namespace MarketTerror.Helpers
           return null;
         }
 
+        // Only a row that is there and held back by the throttle counts as waiting on it.
+        this.waitingOnThrottle = false;
+
         var rowCount = results->GetItemCount();
         for (var i = 0; i < rowCount; i++)
         {
@@ -655,10 +680,27 @@ namespace MarketTerror.Helpers
             continue;
           }
 
+          // The click is what asks the server for the listings, so it waits until the board will take it.
+          var now = Environment.TickCount64;
+          if (!this.throttle.CanRequest(now))
+          {
+            this.waitingOnThrottle = true;
+
+            if (!this.throttleWaitLogged)
+            {
+              this.throttleWaitLogged = true;
+              this.log.Debug($"Waiting {(this.throttle.NextRequestTick - now) / 1000.0:F1}s for the Market Board's throttle before opening \"{this.itemName}\" ({this.throttle.Refusals} refusals in a row)");
+            }
+
+            return null;
+          }
+
           // SelectItem only moves the highlight; the addon requests the listings off the dispatched click.
           results->ScrollToItem((short)i);
           results->SelectItem(i, true);
           results->DispatchItemEvent(i, AtkEventType.ListItemClick);
+          this.requestTick = now;
+          this.throttle.NoteRequest(now);
           this.log.Debug($"Opened \"{this.itemName}\" at result index {i} on the Market Board");
           return true;
         }

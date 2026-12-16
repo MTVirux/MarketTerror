@@ -16,9 +16,11 @@ namespace MarketTerror.Helpers
   /// Opens an item's listings again on a Market Board that is already open, then its sales history.
   /// </summary>
   /// <remarks>
-  /// Buying closes the listings window, so the last thing a Universalis uploader saw still has the
-  /// bought listing in it. Asking the server for the listings and then the history is what puts the
-  /// sale up, since each of them is only sent when the window that shows it is opened.
+  /// Buying takes the listing off the board without the board sending its listings again, so the last
+  /// thing a Universalis uploader saw still has the bought listing in it. Asking the server for the
+  /// listings and then the history is what puts the sale up, since each of them is only sent when the
+  /// window that shows it is opened. Both asks go through the board's throttle, and the listings are
+  /// opened again off the results the board already holds rather than searched for a second time.
   /// </remarks>
   public sealed class MarketBoardRefresh : IDisposable
   {
@@ -31,6 +33,7 @@ namespace MarketTerror.Helpers
     private readonly IGameGui gameGui;
     private readonly IMarketBoard marketBoard;
     private readonly IPluginLog log;
+    private readonly MarketBoardThrottle throttle;
     private readonly MarketBoardAutoSearch autoSearch;
 
     private State state = State.Idle;
@@ -48,13 +51,15 @@ namespace MarketTerror.Helpers
     /// <param name="gameGui">The game GUI.</param>
     /// <param name="marketBoard">The market board events the game raises as it receives data.</param>
     /// <param name="log">The plugin log.</param>
+    /// <param name="throttle">The throttle the sales history click waits on.</param>
     /// <param name="autoSearch">The auto-search, which is what opens the listings again.</param>
-    public MarketBoardRefresh(IFramework framework, IGameGui gameGui, IMarketBoard marketBoard, IPluginLog log, MarketBoardAutoSearch autoSearch)
+    public MarketBoardRefresh(IFramework framework, IGameGui gameGui, IMarketBoard marketBoard, IPluginLog log, MarketBoardThrottle throttle, MarketBoardAutoSearch autoSearch)
     {
       this.framework = framework ?? throw new ArgumentNullException(nameof(framework));
       this.gameGui = gameGui ?? throw new ArgumentNullException(nameof(gameGui));
       this.marketBoard = marketBoard ?? throw new ArgumentNullException(nameof(marketBoard));
       this.log = log ?? throw new ArgumentNullException(nameof(log));
+      this.throttle = throttle ?? throw new ArgumentNullException(nameof(throttle));
       this.autoSearch = autoSearch ?? throw new ArgumentNullException(nameof(autoSearch));
 
       this.framework.Update += this.OnFrameworkUpdate;
@@ -95,7 +100,12 @@ namespace MarketTerror.Helpers
       this.state = State.WaitingListings;
       Interlocked.Exchange(ref this.watchedItemId, id);
 
-      this.autoSearch.TryFillNow(name, id, this.OnListingsOpened, true);
+      // The board is still holding the search the item was bought off, so its row only has to be
+      // clicked again. A board that cannot serve it is searched instead.
+      if (!this.autoSearch.TryOpenKeptResult(name, id, this.OnListingsOpened))
+      {
+        this.autoSearch.TryFillNow(name, id, this.OnListingsOpened, true);
+      }
     }
 
     /// <summary>
@@ -238,8 +248,17 @@ namespace MarketTerror.Helpers
         return;
       }
 
+      // The history is asked of the server too, so the click waits its turn rather than timing out.
+      var now = Environment.TickCount64;
+      if (!this.throttle.CanRequest(now))
+      {
+        this.deadlineTick = Math.Max(this.deadlineTick, this.throttle.NextRequestTick + ClickTimeoutMs);
+        return;
+      }
+
       // Stamped before the click so a history that comes straight back still counts as this one's.
-      this.historyBaselineTick = Environment.TickCount64;
+      this.historyBaselineTick = now;
+      this.throttle.NoteRequest(now);
 
       if (!ClickButton(&addon->AtkUnitBase, addon->History))
       {

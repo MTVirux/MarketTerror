@@ -877,8 +877,15 @@ namespace MarketTerror.GUI.ShoppingList
         return;
       }
 
+      // A board that is turning requests away holds the run up, so say how long for.
+      var throttle = this.Plugin.MarketBoardThrottle;
+      var wait = throttle.NextRequestTick - Environment.TickCount64;
+      var status = throttle.Refusals > 0 && wait > 0
+        ? $"Buying {buyer.CurrentItemName}... the Market Board said to wait, asking again in {Math.Ceiling(wait / 1000.0)}s."
+        : $"Buying {buyer.CurrentItemName}...";
+
       ImGui.PushStyleColor(ImGuiCol.Text, this.theme.TextDim);
-      ImGui.TextWrapped($"Buying {buyer.CurrentItemName}...");
+      ImGui.TextWrapped(status);
       ImGui.PopStyleColor();
 
       var cancelWidth = ImGui.CalcTextSize("Cancel").X + (ImGui.GetStyle().FramePadding.X * 2);

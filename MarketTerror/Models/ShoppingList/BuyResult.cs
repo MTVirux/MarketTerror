@@ -9,7 +9,7 @@ namespace MarketTerror.Models.ShoppingList
   /// </summary>
   public sealed class BuyResult
   {
-    private BuyResult(bool success, bool unconfirmed, double unitPrice, long quantity, bool hq, string reason, bool stale = false)
+    private BuyResult(bool success, bool unconfirmed, double unitPrice, long quantity, bool hq, string reason, bool stale = false, bool throttled = false)
     {
       this.Success = success;
       this.Unconfirmed = unconfirmed;
@@ -18,6 +18,7 @@ namespace MarketTerror.Models.ShoppingList
       this.Hq = hq;
       this.Reason = reason;
       this.Stale = stale;
+      this.Throttled = throttled;
     }
 
     /// <summary>Gets a value indicating whether the item was bought.</summary>
@@ -45,10 +46,17 @@ namespace MarketTerror.Models.ShoppingList
     public string Reason { get; }
 
     /// <summary>
-    /// Gets a value indicating whether the attempt was given up on because the board was still
-    /// holding the listings from before the last purchase, which is worth another go.
+    /// Gets a value indicating whether the attempt was given up on because the listings window the last
+    /// purchase left up had gone, or no longer showed the item's listings, so they have to be asked for again.
     /// </summary>
     public bool Stale { get; }
+
+    /// <summary>
+    /// Gets a value indicating whether the attempt never got to the listing because the board refused
+    /// to send its listings, or never answered the request for them, so it is tried again once the
+    /// board's throttle allows.
+    /// </summary>
+    public bool Throttled { get; }
 
     /// <summary>
     /// Builds the result of a purchase that went through.
@@ -77,10 +85,17 @@ namespace MarketTerror.Models.ShoppingList
     public static BuyResult Failed(string reason) => new BuyResult(false, false, 0, 0, false, reason);
 
     /// <summary>
-    /// Builds the result of a purchase that never started because the listings on the board were the
-    /// ones from before the last purchase.
+    /// Builds the result of a purchase that never started because the listings window the last purchase
+    /// left up had gone, or no longer showed the item's listings.
     /// </summary>
     /// <returns>The result.</returns>
-    public static BuyResult StaleListings() => new BuyResult(false, false, 0, 0, false, "the board's listings were out of date", true);
+    public static BuyResult StaleListings() => new BuyResult(false, false, 0, 0, false, "the board's listings were no longer up", true);
+
+    /// <summary>
+    /// Builds the result of a purchase that never started because the board would not send its listings.
+    /// </summary>
+    /// <param name="reason">What the board did, phrased to be printed in chat.</param>
+    /// <returns>The result.</returns>
+    public static BuyResult ListingsWithheld(string reason) => new BuyResult(false, false, 0, 0, false, reason, throttled: true);
   }
 }

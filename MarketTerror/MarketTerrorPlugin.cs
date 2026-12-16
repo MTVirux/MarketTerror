@@ -92,6 +92,8 @@ namespace MarketTerror
 
     private readonly IpcProvider ipcProvider;
 
+    private readonly MarketBoardAnswerWatcher marketBoardAnswers;
+
     /// <summary>
     /// Gets the window system.
     /// </summary>
@@ -117,6 +119,7 @@ namespace MarketTerror
     /// <param name="addonLifecycle">The addon lifecycle.</param>
     /// <param name="objectTable">The object table.</param>
     /// <param name="marketBoard">The market board events.</param>
+    /// <param name="gameInteropProvider">The game interop provider, used to hear how the Market Board answers listings requests.</param>
     public MarketTerrorPlugin(
       IDalamudPluginInterface pluginInterface,
       IDataManager dataManager,
@@ -131,7 +134,8 @@ namespace MarketTerror
       IPlayerState playerState,
       IAddonLifecycle addonLifecycle,
       IObjectTable objectTable,
-      IMarketBoard marketBoard)
+      IMarketBoard marketBoard,
+      IGameInteropProvider gameInteropProvider)
     {
       this.PluginInterface = pluginInterface;
       this.DataManager = dataManager;
@@ -163,12 +167,16 @@ namespace MarketTerror
       this.WorldCatalogue = new WorldCatalogue(this);
       this.ShoppingListScope = new ShoppingListScope(this);
 
+      this.MarketBoardThrottle = new MarketBoardThrottle();
+      this.marketBoardAnswers = new MarketBoardAnswerWatcher(gameInteropProvider, this.Log, this.MarketBoardThrottle);
+
       this.AutoSearch = new MarketBoardAutoSearch(
         this.PluginInterface,
         this.Framework,
         this.GameGui,
         this.AddonLifecycle,
         this.Log,
+        this.MarketBoardThrottle,
         () => this.Config.AutoSearchOnMarketBoard,
         () => this.Config.AutoOpenSearchResult);
 
@@ -413,6 +421,11 @@ namespace MarketTerror
     public FFXIVMTClient FFXIVMTClient { get; init; }
 
     /// <summary>
+    /// Gets the throttle every listings request Market Terror makes off the Market Board goes through.
+    /// </summary>
+    public MarketBoardThrottle MarketBoardThrottle { get; init; }
+
+    /// <summary>
     /// Gets the Market Board auto-search service.
     /// </summary>
     public MarketBoardAutoSearch AutoSearch { get; init; }
@@ -542,6 +555,9 @@ namespace MarketTerror
 
         // Stop any buy run and drop its purchase state machine
         this.ShoppingListBuyer.Dispose();
+
+        // Stop listening for the Market Board's answers once nothing waits on them
+        this.marketBoardAnswers.Dispose();
       }
 
       this.isDisposed = true;
