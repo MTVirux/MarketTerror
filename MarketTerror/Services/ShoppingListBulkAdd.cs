@@ -166,6 +166,38 @@ namespace MarketTerror.Services
     }
 
     /// <summary>
+    /// Files entries under another market and prices them there, unless a pricing job or a buy run is going.
+    /// </summary>
+    /// <param name="entries">The entries to move. The ones that cannot go there stay where they are.</param>
+    /// <param name="scope">The market to file them under.</param>
+    /// <returns>How many entries moved.</returns>
+    /// <remarks>
+    /// An entry shops in the market it was filed under, whatever the scope picker names later, so this is
+    /// how entries filed before the picker moved come to shop where it points now. Nothing moves on its
+    /// own, since a list can shop in several markets on purpose.
+    /// </remarks>
+    public int StartMove(IEnumerable<ListingEntry> entries, ListingScope scope)
+    {
+      ArgumentNullException.ThrowIfNull(entries);
+      ArgumentNullException.ThrowIfNull(scope);
+
+      // A buy run holds on to the entries it is working through, so they keep their market until it ends.
+      if (this.IsRunning || this.plugin.ShoppingListBuyer.IsRunning)
+      {
+        return 0;
+      }
+
+      var moved = this.plugin.ShoppingList.MoveTo(entries, scope);
+
+      if (moved.Count > 0)
+      {
+        this.StartJob(scope.Display(this.plugin.WorldCatalogue), moved.ToArray());
+      }
+
+      return moved.Count;
+    }
+
+    /// <summary>
     /// Stops the running job. The entries already priced keep what they were priced at.
     /// </summary>
     public void Cancel()

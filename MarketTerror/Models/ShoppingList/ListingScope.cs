@@ -61,6 +61,34 @@ namespace MarketTerror.Models.ShoppingList
     }
 
     /// <summary>
+    /// Checks whether another scope queries the same markets as this one, whichever world either was filed under.
+    /// </summary>
+    /// <param name="other">The scope to compare against.</param>
+    /// <param name="catalogue">The world catalogue.</param>
+    /// <returns>True when both are the same scope, or both query the same world, data centre and region names.</returns>
+    public bool SameMarkets(ListingScope other, WorldCatalogue catalogue)
+    {
+      ArgumentNullException.ThrowIfNull(other);
+
+      return this.Equals(other) || MarketTargets.SameMarkets(this.Targets(catalogue), other.Targets(catalogue));
+    }
+
+    /// <summary>
+    /// Checks whether a world's listings come back from a query for this scope.
+    /// </summary>
+    /// <param name="worldName">The world to look for.</param>
+    /// <param name="catalogue">The world catalogue.</param>
+    /// <returns>True when the scope reaches the world; false when it does not or the world is unknown.</returns>
+    public bool Reaches(string worldName, WorldCatalogue catalogue)
+    {
+      ArgumentNullException.ThrowIfNull(catalogue);
+
+      var world = catalogue.Find(worldName);
+
+      return world != null && MarketTargets.Reaches(this.Targets(catalogue), world);
+    }
+
+    /// <summary>
     /// Names the scope the way the scope picker names its own entries.
     /// </summary>
     /// <param name="catalogue">The world catalogue.</param>

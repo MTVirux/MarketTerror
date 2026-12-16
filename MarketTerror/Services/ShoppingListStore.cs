@@ -244,6 +244,89 @@ namespace MarketTerror.Services
     }
 
     /// <summary>
+    /// Picks out the entries that can be filed under another market.
+    /// </summary>
+    /// <param name="entries">The entries to look at.</param>
+    /// <param name="scope">The market they would be filed under.</param>
+    /// <returns>The ones that can go there, in the order they were given.</returns>
+    /// <remarks>
+    /// An entry that already queries those markets has nowhere to go. A direct entry only goes where the
+    /// listing it stands for can still be found, and a lowest entry stays put when its item already has
+    /// one there, since both would resolve to the same cheapest listings and buy them twice.
+    /// </remarks>
+    public IReadOnlyList<ListingEntry> Movable(IEnumerable<ListingEntry> entries, ListingScope scope)
+    {
+      ArgumentNullException.ThrowIfNull(entries);
+      ArgumentNullException.ThrowIfNull(scope);
+
+      var catalogue = this.plugin.WorldCatalogue;
+
+      if (scope.Targets(catalogue).Count == 0)
+      {
+        return Array.Empty<ListingEntry>();
+      }
+
+      var onList = new HashSet<ListingEntry>(this.items);
+
+      // Every item holding a lowest entry in the market once the move is done, so two that move there
+      // together from different markets cannot both land either.
+      var lowest = this.items
+        .Where(e => e.Kind == ListingKind.Lowest && e.Scope.SameMarkets(scope, catalogue))
+        .Select(e => e.SourceItem.RowId)
+        .ToHashSet();
+
+      var movable = new List<ListingEntry>();
+
+      foreach (var entry in entries.Distinct())
+      {
+        if (!onList.Contains(entry) || entry.Scope.SameMarkets(scope, catalogue))
+        {
+          continue;
+        }
+
+        var fits = entry.Kind switch
+        {
+          ListingKind.Lowest => lowest.Add(entry.SourceItem.RowId),
+          ListingKind.Direct => entry.Target != null && scope.Reaches(entry.Target.World, catalogue),
+          _ => true,
+        };
+
+        if (fits)
+        {
+          movable.Add(entry);
+        }
+      }
+
+      return movable;
+    }
+
+    /// <summary>
+    /// Files entries under another market, leaving where they are the ones <see cref="Movable"/> turns away.
+    /// </summary>
+    /// <param name="entries">The entries to move.</param>
+    /// <param name="scope">The market to file them under.</param>
+    /// <returns>
+    /// The entries that moved. They still hold the listings of the market they left until they are priced again.
+    /// </returns>
+    public IReadOnlyList<ListingEntry> MoveTo(IEnumerable<ListingEntry> entries, ListingScope scope)
+    {
+      var moving = this.Movable(entries, scope);
+
+      if (moving.Count == 0)
+      {
+        return moving;
+      }
+
+      foreach (var entry in moving)
+      {
+        entry.Scope = scope;
+      }
+
+      this.Save();
+      return moving;
+    }
+
+    /// <summary>
     /// Sets how many of its market's cheapest listings an entry takes.
     /// </summary>
     /// <param name="entry">The entry to set the count on.</param>

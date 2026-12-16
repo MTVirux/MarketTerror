@@ -47,7 +47,8 @@ namespace MarketTerror.GUI.ShoppingList
     /// What the scope pickers say for themselves.
     /// </summary>
     private const string ScopeNote =
-      "The market new entries are filed under.\nIt does not filter what the list already shows.";
+      "The market new entries are filed under.\n" +
+      "Entries already on the list keep pricing their own market; right-click a group to move it here.";
 
     /// <summary>
     /// The unscaled size the window will not go below.
@@ -67,6 +68,12 @@ namespace MarketTerror.GUI.ShoppingList
     private readonly ShoppingListRequest request = new ShoppingListRequest();
 
     /// <summary>
+    /// The entries the note about entries shopping elsewhere was last waved off for, so it comes back
+    /// once another one ends up elsewhere.
+    /// </summary>
+    private readonly HashSet<ListingEntry> kept = new HashSet<ListingEntry>();
+
+    /// <summary>
     /// The grouped list the frame draws, rebuilt only when the list or the grouping setting moves.
     /// </summary>
     private IReadOnlyList<ShoppingListNode> nodes = Array.Empty<ShoppingListNode>();
@@ -74,6 +81,21 @@ namespace MarketTerror.GUI.ShoppingList
     private int nodesRevision = -1;
 
     private ShoppingListGrouping nodesGrouping;
+
+    /// <summary>
+    /// The entries that shop somewhere other than the market the scope picker names and could move there,
+    /// worked out again only when the list or the picker moves.
+    /// </summary>
+    private IReadOnlyList<ListingEntry> elsewhere = Array.Empty<ListingEntry>();
+
+    private int elsewhereRevision = -1;
+
+    private ListingScope? elsewhereScope;
+
+    /// <summary>
+    /// The market the note about entries shopping elsewhere was last waved off for.
+    /// </summary>
+    private ListingScope? keptScope;
 
     private IDisposable? themeScope;
 
@@ -239,6 +261,7 @@ namespace MarketTerror.GUI.ShoppingList
       }
 
       this.DrawActionBar();
+      this.DrawElsewhere();
 
       var bought = this.Plugin.ShoppingList.Count(WasBought);
       var failed = this.Plugin.ShoppingList.Count(BuyFailed);
@@ -486,6 +509,104 @@ namespace MarketTerror.GUI.ShoppingList
       this.DrawScopePickers(true);
 
       ImGui.Separator();
+    }
+
+    /// <summary>
+    /// Says when entries shop somewhere other than the market the scope picker names, and offers to move them there.
+    /// </summary>
+    /// <remarks>
+    /// The picker only files new entries, so moving it after entries were added leaves them pricing the
+    /// market they were filed under: a list filed under one data centre goes on pricing that data centre
+    /// alone with the picker reaching across three regions, and none of the other regions' listings are
+    /// ever shown or counted. Once the list has entries the picker sits in the action bar without its
+    /// label, where it reads as the list's own market, so this is what says otherwise.
+    /// </remarks>
+    private void DrawElsewhere()
+    {
+      var picker = this.Plugin.ShoppingListScope;
+
+      if (!picker.HasSelection)
+      {
+        return;
+      }
+
+      var scope = picker.ToListingScope();
+      var entries = this.Elsewhere(scope);
+
+      if (entries.Count == 0 || (scope.Equals(this.keptScope) && entries.All(this.kept.Contains)))
+      {
+        return;
+      }
+
+      var catalogue = this.Plugin.WorldCatalogue;
+      var busy = this.Plugin.ShoppingListBulkAdd.IsRunning || this.Plugin.ShoppingListBuyer.IsRunning;
+      var one = entries.Count == 1;
+      var them = one ? "it" : "them";
+      var picked = scope.Display(catalogue);
+
+      var markets = entries
+        .Select(e => e.Scope.Display(catalogue))
+        .Distinct(StringComparer.Ordinal)
+        .ToArray();
+
+      var where = markets.Length <= 2
+        ? string.Join(" and ", markets)
+        : $"{markets.Length.ToString(CultureInfo.CurrentCulture)} other markets";
+
+      var count = one ? "1 entry shops" : $"{entries.Count.ToString("N0", CultureInfo.CurrentCulture)} entries shop";
+
+      ImGui.BeginDisabled(busy);
+
+      if (ImGui.SmallButton($"Move {them}##moveElsewhere"))
+      {
+        this.Plugin.ShoppingListBulkAdd.StartMove(entries, scope);
+      }
+
+      ImGui.EndDisabled();
+      Utilities.HoverTooltip(
+        busy ? "Wait for the pricing or the buy run to finish." : $"File {them} under {picked} and price {them} there.",
+        ImGuiHoveredFlags.AllowWhenDisabled);
+
+      ImGui.SameLine();
+
+      if (ImGui.SmallButton("Keep##keepElsewhere"))
+      {
+        this.keptScope = scope;
+        this.kept.Clear();
+        this.kept.UnionWith(entries);
+      }
+
+      Utilities.HoverTooltip(
+        $"Leave {them} where {(one ? "it is" : "they are")}. This comes back when the picker moves or another entry ends up elsewhere.");
+
+      ImGui.SameLine();
+
+      ImGui.TextWrapped($"{count} in {where}, not in {picked}.");
+      Utilities.HoverTooltip(
+        "The market picker only files new entries. Every entry keeps pricing the market it was filed under,\n" +
+        "so the listings of anywhere else the picker reaches are not shown or counted for it.");
+
+      ImGui.Separator();
+    }
+
+    /// <summary>
+    /// Gets the entries that shop somewhere other than a market and could move there, working them out
+    /// again only when the list or the market moved.
+    /// </summary>
+    /// <param name="scope">The market the scope picker names.</param>
+    /// <returns>The entries, in list order.</returns>
+    private IReadOnlyList<ListingEntry> Elsewhere(ListingScope scope)
+    {
+      var store = this.Plugin.ShoppingList;
+
+      if (this.elsewhereRevision != store.Revision || !scope.Equals(this.elsewhereScope))
+      {
+        this.elsewhere = store.Movable(store, scope);
+        this.elsewhereRevision = store.Revision;
+        this.elsewhereScope = scope;
+      }
+
+      return this.elsewhere;
     }
 
     /// <summary>

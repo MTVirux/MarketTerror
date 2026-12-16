@@ -761,7 +761,11 @@ namespace MarketTerror.GUI.ShoppingList
 
       if (item.HasValue)
       {
-        this.DrawItemMenu(item.Value, ContextScope(node), key, request);
+        this.DrawItemMenu(item.Value, ContextScope(node), node.AllEntries, key, request);
+      }
+      else if (node.Kind == null)
+      {
+        this.DrawGroupMenu(node.AllEntries, key);
       }
 
       this.DrawRollUp(roll, null, problem);
@@ -966,9 +970,10 @@ namespace MarketTerror.GUI.ShoppingList
     /// </summary>
     /// <param name="item">The item the group is about.</param>
     /// <param name="scope">The market the group shops in, or null when it reaches into several.</param>
+    /// <param name="entries">Every entry under the group.</param>
     /// <param name="key">Where the group sits in the tree.</param>
     /// <param name="request">Where a click that has to open a popup is written down.</param>
-    private void DrawItemMenu(Item item, ListingScope? scope, string key, ShoppingListRequest request)
+    private void DrawItemMenu(Item item, ListingScope? scope, IEnumerable<ListingEntry> entries, string key, ShoppingListRequest request)
     {
       if (!ImGui.BeginPopupContextItem($"shoplistName{key}"))
       {
@@ -987,9 +992,74 @@ namespace MarketTerror.GUI.ShoppingList
         request.NewConditional = (item, scope ?? this.CurrentScope());
       }
 
+      this.DrawMoveToPicked(entries);
+
       this.plugin.MarketBoardContext.DrawListsMenu(item.RowId);
 
       ImGui.EndPopup();
+    }
+
+    /// <summary>
+    /// Draws the right click menu a group spanning several items carries.
+    /// </summary>
+    /// <param name="entries">Every entry under the group.</param>
+    /// <param name="key">Where the group sits in the tree.</param>
+    private void DrawGroupMenu(IEnumerable<ListingEntry> entries, string key)
+    {
+      if (!ImGui.BeginPopupContextItem($"shoplistName{key}"))
+      {
+        return;
+      }
+
+      if (!this.DrawMoveToPicked(entries))
+      {
+        ImGui.TextDisabled("Nothing here can move to the market the picker names.");
+      }
+
+      ImGui.EndPopup();
+    }
+
+    /// <summary>
+    /// Draws the menu entry that files a group's entries under the market the scope picker names.
+    /// </summary>
+    /// <param name="entries">Every entry under the group.</param>
+    /// <returns>True when the entry was drawn, false when nothing under the group can move there.</returns>
+    /// <remarks>
+    /// An entry goes on pricing the market it was filed under however the picker moves afterwards, so
+    /// this is how a group filed under one data centre comes to shop across what the picker reaches now.
+    /// </remarks>
+    private bool DrawMoveToPicked(IEnumerable<ListingEntry> entries)
+    {
+      if (!this.plugin.ShoppingListScope.HasSelection)
+      {
+        return false;
+      }
+
+      var scope = this.CurrentScope();
+      var movable = this.plugin.ShoppingList.Movable(entries, scope);
+
+      if (movable.Count == 0)
+      {
+        return false;
+      }
+
+      var busy = this.plugin.ShoppingListBulkAdd.IsRunning || this.plugin.ShoppingListBuyer.IsRunning;
+
+      ImGui.BeginDisabled(busy);
+
+      if (ImGui.Selectable($"Move to {scope.Display(this.plugin.WorldCatalogue)}"))
+      {
+        this.plugin.ShoppingListBulkAdd.StartMove(movable, scope);
+      }
+
+      ImGui.EndDisabled();
+      Utilities.HoverTooltip(
+        busy
+          ? "Wait for the pricing or the buy run to finish."
+          : "File this group under the market the picker names and price it there.",
+        ImGuiHoveredFlags.AllowWhenDisabled);
+
+      return true;
     }
 
     /// <summary>
